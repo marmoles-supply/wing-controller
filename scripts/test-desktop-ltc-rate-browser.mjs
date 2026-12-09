@@ -578,7 +578,14 @@ await evaluate(`(() => {
   const values = { interface: "en-test", group: "239.255.0.17", port: "5010", payload: "104", sender: "198.51.100.10", rate: "30" };
   for (const [field, value] of Object.entries(values)) document.getElementById("aes67-" + field).value = value;
   window.__aes67Status = {};
-  window.__setStub("aes67_ltc_status", () => window.__aes67Status);
+  window.__aes67PollDelay = 0;
+  window.__setStub("aes67_ltc_status", async () => {
+    const snapshot = { ...window.__aes67Status };
+    if (window.__aes67PollDelay) {
+      await new Promise(resolve => setTimeout(resolve, window.__aes67PollDelay));
+    }
+    return snapshot;
+  });
   window.__setStub("open_aes67_ltc", () => window.__aes67Status = {
     open: true, socket_epoch: { generation: 1, connection: 0 }, packets: 0, lost_packets: 0, discarded_packets: 0,
   });
@@ -588,6 +595,9 @@ await evaluate(`(() => {
 })()`);
 const aes67Visible = (name) => evaluate(`getComputedStyle(document.getElementById("aes67-${name}")).display !== "none"`);
 const aes67Status = () => evaluate('document.getElementById("aes67-status").textContent');
+const waitForAes67Status = (text) => waitFor(
+  `document.getElementById("aes67-status").textContent.startsWith(${JSON.stringify(text)})`,
+  `AES67 status "${text}"`);
 assert.equal(await aes67Visible("arm"), false, "an unopened receiver cannot be armed");
 assert.equal(await evaluate('document.getElementById("aes67-recover").checked'), false, "automatic recovery is opt-in");
 assert.equal(await evaluate('document.getElementById("aes67-restore-on-off").checked'), false,
@@ -595,7 +605,7 @@ assert.equal(await evaluate('document.getElementById("aes67-restore-on-off").che
 await evaluate('document.getElementById("aes67-recover").click()');
 await evaluate('document.getElementById("aes67-restore-on-off").click()');
 await evaluate('document.getElementById("aes67-listen").click()');
-await settle();
+await waitForAes67Status("Waiting for RTP");
 assert.deepEqual(await lastArgs("open_aes67_ltc"), {
   descriptor: { interface: "en-test", group: "239.255.0.17", port: 5010, payload_type: 104, sender: "198.51.100.10", auto_recover: true, restore_on_off: true },
   rate: "30",
@@ -606,35 +616,39 @@ assert.equal(await aes67Visible("stop"), true);
 assert.equal(await evaluate('document.getElementById("aes67-recover").disabled'), true);
 assert.equal(await evaluate('document.getElementById("aes67-restore-on-off").disabled'), true);
 await evaluate(`Object.assign(window.__aes67Status, { receiving: true, locked: true, position: "01:00:04:15", packets: 900 }); void 0`);
-await settle();
+await waitForAes67Status("LTC locked");
 assert.match(await aes67Status(), /LTC locked.*Arm AES67 cues/);
 assert.equal(await aes67Visible("arm"), true);
 await evaluate('document.getElementById("aes67-arm").click()');
-await settle();
+await waitForAes67Status("AES67 cues armed");
 assert.deepEqual(await lastArgs("arm_aes67_ltc"), {
   armed: true, socketEpoch: { generation: 1, connection: 0 },
 });
 assert.match(await aes67Status(), /AES67 cues armed/);
 await evaluate('document.getElementById("aes67-arm").click()');
-await settle();
+await waitForAes67Status("LTC locked");
 assert.deepEqual(await lastArgs("arm_aes67_ltc"), { armed: false });
-await evaluate(`Object.assign(window.__aes67Status, { locked: false, reason: "RTP packet loss broke continuity.", lost_packets: 1 }); void 0`);
-await settle();
+await evaluate(`(() => {
+  window.__aes67PollDelay = 600;
+  Object.assign(window.__aes67Status, { locked: false, reason: "RTP packet loss broke continuity.", lost_packets: 1 });
+})()`);
+// Wait for the delayed IPC result to be rendered before checking the separate Arm control.
+await waitForAes67Status("RTP packet loss");
 assert.equal(await aes67Visible("arm"), false, "loss removes Arm until the backend reports a fresh lock");
 assert.match(await aes67Status(), /RTP packet loss/);
-await evaluate('Object.assign(window.__aes67Status, { recovering: true }); void 0');
-await settle();
+await evaluate('window.__aes67PollDelay = 0; Object.assign(window.__aes67Status, { recovering: true }); void 0');
+await waitForAes67Status("AES67 cues paused");
 assert.match(await aes67Status(), /AES67 cues paused/);
 assert.equal(await aes67Visible("arm"), true, "the operator can cancel while unlocked");
 assert.equal(await evaluate('document.getElementById("aes67-arm").textContent'), "Cancel automatic recovery");
 await evaluate('document.getElementById("aes67-arm").click()');
-await settle();
+await waitForAes67Status("RTP packet loss");
 assert.deepEqual(await lastArgs("arm_aes67_ltc"), { armed: false });
 assert.equal(await aes67Visible("arm"), false);
 await evaluate(`Object.assign(window.__aes67Status, {
   open: false, locked: false, reconnecting: true, reason: "Reconnecting the selected input.",
 }); void 0`);
-await settle();
+await waitForAes67Status("Reconnecting the selected input");
 assert.match(await aes67Status(), /Reconnecting the selected input/);
 assert.equal(await aes67Visible("stop"), true, "socket rejoin can be stopped");
 assert.equal(await aes67Visible("listen"), false);
@@ -642,15 +656,15 @@ assert.equal(await aes67Visible("arm"), false, "socket rejoin cannot be armed");
 await evaluate(`Object.assign(window.__aes67Status, {
   open: true, locked: true, reconnecting: false, reason: null, socket_epoch: { generation: 1, connection: 1 },
 }); void 0`);
-await settle();
+await waitForAes67Status("LTC locked");
 assert.match(await aes67Status(), /LTC locked.*Arm AES67 cues/);
 await evaluate('document.getElementById("aes67-arm").click()');
-await settle();
+await waitForAes67Status("AES67 cues armed");
 assert.deepEqual(await lastArgs("arm_aes67_ltc"), {
   armed: true, socketEpoch: { generation: 1, connection: 1 },
 });
 await evaluate('document.getElementById("aes67-stop").click()');
-await settle();
+await waitForAes67Status("AES67 receiver closed.");
 assert.match(await aes67Status(), /receiver closed/);
 assert.equal(await aes67Visible("listen"), true);
 assert.equal(await aes67Visible("stop"), false);

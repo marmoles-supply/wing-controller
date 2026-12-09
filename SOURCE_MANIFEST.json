@@ -1,5 +1,5 @@
 {
-  "sourceRevision": "524ca5e162b1776e2a9ff920484ce6bd6ed57407",
+  "sourceRevision": "2d06cf8afeb9e13f28a46644e1fad28239171b99",
   "files": [
     {
       "path": ".github/ISSUE_TEMPLATE/01-bug-report.yml",
@@ -3003,8 +3003,8 @@
     },
     {
       "path": "scripts/test-desktop-ltc-rate-browser.mjs",
-      "bytes": 41396,
-      "sha256": "631fd1c8ad354fba9d9a09083ca602382d9e8a212bf8a713a447b6c79d8c7d4c"
+      "bytes": 42274,
+      "sha256": "93fed9b5edefdc65cd51fc902288d0334e725bc4f9f1bb2f0ceada17d0a173e8"
     },
     {
       "path": "scripts/test-desktop-ltc-stream-contract.mjs",
@@ -3634,10 +3634,10 @@
     {
       "path": "desktop/release-notes/provenance.json",
       "bytes": 30363,
-      "sha256": "bb51862b5bb51ba6846e1745c2e3019d369ab7180c9434aa8ed7430f87041554"
+      "sha256": "aec4d177fd2ea06a8383ffc68f3d78efa906d74953b23e318210ab5cb05ad045"
     }
   ],
-  "bytes": 26438218,
+  "bytes": 26439096,
   "excludedTrackedPaths": 1115,
   "potentialSecrets": 0,
   "reviewFindings": 293,
