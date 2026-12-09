@@ -1,5 +1,5 @@
 {
-  "sourceRevision": "510a2efe3d989fe7d913119439afde200bce5059",
+  "sourceRevision": "38307f07904d28f0e37ad713dbe4b7686579c8bd",
   "files": [
     {
       "path": ".github/ISSUE_TEMPLATE/01-bug-report.yml",
@@ -3444,7 +3444,7 @@
     {
       "path": "docs/index.html",
       "bytes": 25731,
-      "sha256": "2adf1d39d270921a32a21557d5b3239a53cd7a5cf7b428efb8c93e4507e591ac"
+      "sha256": "2fe46113021aae3bcae77facc6a7064a4eefb381c890fa4f6c3c1f5249683b13"
     },
     {
       "path": "docs/site.css",
@@ -3594,7 +3594,7 @@
     {
       "path": "desktop/release-notes/provenance.json",
       "bytes": 30363,
-      "sha256": "9afb302387f5445c2087ab6fae2b2fb2ecc6d715a3bf2d5a40bfe1fcae4b0f6f"
+      "sha256": "cb7999d68a8f8c615ea1b664970d884ae980c3c92c8a0a8e32a602b29d594c1a"
     }
   ],
   "bytes": 25361912,
