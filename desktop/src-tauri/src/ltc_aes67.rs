@@ -1906,7 +1906,13 @@ mod tests {
             assert_eq!(clock.pending_cues().len(), prior);
             if change != "no change" {
                 assert!(clock.snapshot_at(stream.now).position.is_none(), "{change}");
-                assert!(receiver.status.reason.as_deref().is_some_and(|text| text.contains("cue settings changed")), "{change}");
+                assert!(
+                    receiver.status.reason.as_deref().is_some_and(|reason| {
+                        reason.contains("cue settings or macro library changed")
+                    }),
+                    "{change}: {:?}",
+                    receiver.status.reason
+                );
                 receiver.arm(stream.now).unwrap();
                 assert!(receiver.status.reason.is_none(), "{change}");
                 assert_eq!(clock.pending_cues().len(), prior);
