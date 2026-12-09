@@ -2,17 +2,25 @@
   "schemaVersion": 1,
   "profiles": {
     "github-macos26": {
-      "captureRun": "https://github.com/marmoles-supply/wing-controller/actions/runs/42719049204",
-      "captureSourceRevision": "c03deee5d666c4d42cd5483ba859f5d27fec0750",
-      "captureWorkflowRevision": "9cc4f4342282383249ddaf12cb042337273d9096",
+      "captureRun": "https://github.com/marmoles-supply/wing-controller/actions/runs/48253230345",
+      "captureSourceRevision": "1a87b5e8d2c9984e21611ee667e311e4477389eb",
+      "captureWorkflowRevision": "1a87b5e8d2c9984e21611ee667e311e4477389eb",
       "flags": [
         "--disable-gpu"
       ],
-      "freshBrowserRepeats": 5,
-      "review": "Software compositing: all ten images repeat exactly across five fresh browsers on each machine. Eight images also match between machines; two native number-input variants are reviewed separately. No masks or tolerance.",
+      "freshBrowserRepeats": 2,
+      "review": "Ten reviewed software-rendered captures from GitHub macOS 26.7.2 and Chrome 158. All ten repeated byte for byte in two hosted jobs and differ from the local capture. Both themes and all five windows retain their expected layout.",
       "images": {
+        "guide-dark.png": "9b3db9b05dbb710ae6ef796b7db2d383e636d40b14c909ea7ea07ed30b168a7d",
+        "guide-light.png": "55aaf8f802f7a229775df59b2af93baca802ebbb6ac39c27749423d9f77fad20",
+        "index-dark.png": "e4f64456840f88644a66731fee5b2f34bbf6b3715144e0110970d5b2f3a9fef8",
+        "index-light.png": "21e027e27562ba06411541dd8245881c6cc4b636bc1458858ea2916cd5a6ef90",
         "ltc-dark.png": "e98d0f234de5cd469487378a7877b77afdabf216db66bdb5b6ab1803356c51a8",
-        "ltc-light.png": "e7269f0fd3da2d0ba392baa1ad0226c56d4b96ef0472dae674c15fbaedf16657"
+        "ltc-light.png": "e7269f0fd3da2d0ba392baa1ad0226c56d4b96ef0472dae674c15fbaedf16657",
+        "meters-dark.png": "948465862b8282c006964ed142ec0c96288a531727da9d55b7c82b24da682d76",
+        "meters-light.png": "0bf9996f198259cf7c43ca9aead09507f1c1738ec39d24dca51b32a12d96032b",
+        "timecode-dark.png": "93725ecfb0b07c41b146b157c46dad3ba4531a49164b5f9c1d16d448860c2bb3",
+        "timecode-light.png": "942e148ade5871ede8a72c7252b050f54b2ee0caaac36c23e8d982a60480fe04"
       },
       "target": {
         "platform": "darwin",
@@ -22,7 +30,7 @@
       },
       "capturedOn": {
         "osVersion": "26.7.2",
-        "chromeVersion": "156.0.8078.80"
+        "chromeVersion": "158.0.8127.89"
       }
     }
   },

@@ -1,5 +1,5 @@
 {
-  "sourceRevision": "400b66182363e90e3a5dd66a7e32212efd3929a3",
+  "sourceRevision": "524ca5e162b1776e2a9ff920484ce6bd6ed57407",
   "files": [
     {
       "path": ".github/ISSUE_TEMPLATE/01-bug-report.yml",
@@ -1133,13 +1133,33 @@
     },
     {
       "path": "design/screens/README.md",
-      "bytes": 13819,
-      "sha256": "9962c29279bb57f28e8866b9528f6f46135dc4aa09716ed8ad3a8e4ebc97f10c"
+      "bytes": 14129,
+      "sha256": "b1bcd9756c287c0f731feeb4fc1628224106306118a9b8e4a42889ec47ac344a"
     },
     {
       "path": "design/screens/SOFTWARE_RENDERER_REVIEW_2026-11-10.json",
       "bytes": 11550,
       "sha256": "6a0e218b5e0a28637b8750c22218d7bd5c35b7a4ec94cf4e9b37bb8504f98d07"
+    },
+    {
+      "path": "design/screens/github-macos26/guide-dark.png",
+      "bytes": 253828,
+      "sha256": "9b3db9b05dbb710ae6ef796b7db2d383e636d40b14c909ea7ea07ed30b168a7d"
+    },
+    {
+      "path": "design/screens/github-macos26/guide-light.png",
+      "bytes": 217903,
+      "sha256": "55aaf8f802f7a229775df59b2af93baca802ebbb6ac39c27749423d9f77fad20"
+    },
+    {
+      "path": "design/screens/github-macos26/index-dark.png",
+      "bytes": 228157,
+      "sha256": "e4f64456840f88644a66731fee5b2f34bbf6b3715144e0110970d5b2f3a9fef8"
+    },
+    {
+      "path": "design/screens/github-macos26/index-light.png",
+      "bytes": 209612,
+      "sha256": "21e027e27562ba06411541dd8245881c6cc4b636bc1458858ea2916cd5a6ef90"
     },
     {
       "path": "design/screens/github-macos26/ltc-dark.png",
@@ -1150,6 +1170,26 @@
       "path": "design/screens/github-macos26/ltc-light.png",
       "bytes": 52167,
       "sha256": "e7269f0fd3da2d0ba392baa1ad0226c56d4b96ef0472dae674c15fbaedf16657"
+    },
+    {
+      "path": "design/screens/github-macos26/meters-dark.png",
+      "bytes": 53938,
+      "sha256": "948465862b8282c006964ed142ec0c96288a531727da9d55b7c82b24da682d76"
+    },
+    {
+      "path": "design/screens/github-macos26/meters-light.png",
+      "bytes": 47921,
+      "sha256": "0bf9996f198259cf7c43ca9aead09507f1c1738ec39d24dca51b32a12d96032b"
+    },
+    {
+      "path": "design/screens/github-macos26/timecode-dark.png",
+      "bytes": 32703,
+      "sha256": "93725ecfb0b07c41b146b157c46dad3ba4531a49164b5f9c1d16d448860c2bb3"
+    },
+    {
+      "path": "design/screens/github-macos26/timecode-light.png",
+      "bytes": 30775,
+      "sha256": "942e148ade5871ede8a72c7252b050f54b2ee0caaac36c23e8d982a60480fe04"
     },
     {
       "path": "design/screens/guide-dark.png",
@@ -1193,8 +1233,8 @@
     },
     {
       "path": "design/screens/renderer-profiles.json",
-      "bytes": 1379,
-      "sha256": "fbc113e676cfb6a4f74b10b69e3708a68f411307ca42bd47d414b4dde4507e56"
+      "bytes": 2153,
+      "sha256": "618ab581dc96cb53893d2138224fad7884f970d0932ebdf3beaf2a4cdfac7b22"
     },
     {
       "path": "design/screens/timecode-dark.png",
@@ -2778,8 +2818,8 @@
     },
     {
       "path": "scripts/test-design-renderer-profiles.mjs",
-      "bytes": 2160,
-      "sha256": "f9feb507d41f261139e8d03fa4b8f0ac3d92f81a62cc0429862d3c63912d2f91"
+      "bytes": 2368,
+      "sha256": "6c6903092efa1e31297e910e247abb5f61a63c41f0dccf7d34f62467296d0d59"
     },
     {
       "path": "scripts/test-design-screens.mjs",
@@ -3594,13 +3634,13 @@
     {
       "path": "desktop/release-notes/provenance.json",
       "bytes": 30363,
-      "sha256": "d5f02e33beb6b055364e80af32a3a3540c418edc68f3a2b7adbbdcb79ddffcde"
+      "sha256": "bb51862b5bb51ba6846e1745c2e3019d369ab7180c9434aa8ed7430f87041554"
     }
   ],
-  "bytes": 25362089,
+  "bytes": 26438218,
   "excludedTrackedPaths": 1115,
   "potentialSecrets": 0,
-  "reviewFindings": 285,
+  "reviewFindings": 293,
   "transformations": [
     {
       "file": "crates/wing-core/src/lib.rs",

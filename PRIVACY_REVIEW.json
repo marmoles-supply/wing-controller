@@ -1,11 +1,11 @@
 {
   "summary": {
-    "sourceRevision": "400b66182363e90e3a5dd66a7e32212efd3929a3",
-    "files": 719,
-    "bytes": 25362089,
+    "sourceRevision": "524ca5e162b1776e2a9ff920484ce6bd6ed57407",
+    "files": 727,
+    "bytes": 26438218,
     "excludedTrackedPaths": 1115,
     "potentialSecrets": 0,
-    "reviewFindings": 285,
+    "reviewFindings": 293,
     "transformations": 6,
     "privateIdentityFragmentsChecked": 1,
     "limits": [
@@ -415,12 +415,52 @@
       "severity": "review"
     },
     {
+      "file": "design/screens/github-macos26/guide-dark.png",
+      "kind": "binary-human-review",
+      "severity": "review"
+    },
+    {
+      "file": "design/screens/github-macos26/guide-light.png",
+      "kind": "binary-human-review",
+      "severity": "review"
+    },
+    {
+      "file": "design/screens/github-macos26/index-dark.png",
+      "kind": "binary-human-review",
+      "severity": "review"
+    },
+    {
+      "file": "design/screens/github-macos26/index-light.png",
+      "kind": "binary-human-review",
+      "severity": "review"
+    },
+    {
       "file": "design/screens/github-macos26/ltc-dark.png",
       "kind": "binary-human-review",
       "severity": "review"
     },
     {
       "file": "design/screens/github-macos26/ltc-light.png",
+      "kind": "binary-human-review",
+      "severity": "review"
+    },
+    {
+      "file": "design/screens/github-macos26/meters-dark.png",
+      "kind": "binary-human-review",
+      "severity": "review"
+    },
+    {
+      "file": "design/screens/github-macos26/meters-light.png",
+      "kind": "binary-human-review",
+      "severity": "review"
+    },
+    {
+      "file": "design/screens/github-macos26/timecode-dark.png",
+      "kind": "binary-human-review",
+      "severity": "review"
+    },
+    {
+      "file": "design/screens/github-macos26/timecode-light.png",
       "kind": "binary-human-review",
       "severity": "review"
     },

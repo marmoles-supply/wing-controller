@@ -14,11 +14,16 @@ kit's own specimen; **this folder holds the application**, and the two are meant
 
 The file name is the window and the theme, so a reader knows both without opening anything.
 
-**Current renderer record, 2026-11-10:** the exact screenshot test explicitly uses
+**Current renderer record for 0.3.3:** the GitHub-hosted Chrome 158 renderer on
+macOS 26.7.2 differs from the local renderer in every window and theme. Its ten
+reviewed references and capture hashes are in `github-macos26/` and
+`renderer-profiles.json`. Both renderers compare against their exact pixels.
+
+**Historical renderer record, 2026-11-10:** the exact screenshot test explicitly uses
 software compositing (`--disable-gpu`). Automatic compositing produced two different
 images from the same bitmap and geometry. Five complete captures on each of two
 Macs repeated exactly (100 images); eight images also match between machines and
-two native numeric-input variants live in `github-macos26/`. See
+two native numeric-input variants lived in `github-macos26/`. See
 `SOFTWARE_RENDERER_REVIEW_2026-11-10.json`, `renderer-profiles.json` and
 the [test audit](../../docs/TEST_AUDIT_2026-11-09.md). This affects the screenshot
 test's own browser; the application and other browser callers retain their renderer.
