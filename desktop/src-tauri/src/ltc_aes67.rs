@@ -728,7 +728,10 @@ impl Receiver {
             return;
         }
         if let Err(reason) = self.clock.resume_aes67_ltc(
-            self.generation, recovery.cue_revision, frame.position, frame.at,
+            self.generation,
+            (recovery.cue_revision, recovery.macro_revision),
+            frame.position,
+            frame.at,
         ) {
             self.status.reason = Some(reason.into());
             return;
@@ -1858,7 +1861,7 @@ mod tests {
 
         let audio = waveform(0, 100, false);
         let packets: Vec<_> = audio.chunks(48).collect();
-        for change in ["no change", "list", "offset", "drive", "monitor", "reset", "go"] {
+        for change in ["no change", "list", "macro library", "offset", "drive", "monitor", "reset", "go"] {
             let mut receiver = receiver();
             receiver.auto_recover = true;
             receiver.clock.configure_cues(vec![cue("after", 75)], None);
@@ -1886,6 +1889,7 @@ mod tests {
                 "list" => {
                     clock.configure_cues_with_settings(vec![cue("after", 75)], None, 0, CueDrive::Timecode);
                 }
+                "macro library" => clock.invalidate_recovery_macro_library(),
                 "offset" => { clock.set_offset_frames(3); clock.set_offset_frames(0); }
                 "drive" => { clock.set_drive(CueDrive::Sequential); clock.set_drive(CueDrive::Timecode); }
                 "monitor" => { clock.set_rehearsing(true); clock.set_rehearsing(false); }

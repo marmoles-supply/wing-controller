@@ -1,5 +1,5 @@
 {
-  "sourceRevision": "c0ef8a3bee2869c6f331ec1402d7de3808d36ba9",
+  "sourceRevision": "510a2efe3d989fe7d913119439afde200bce5059",
   "files": [
     {
       "path": ".github/ISSUE_TEMPLATE/01-bug-report.yml",
@@ -2143,8 +2143,8 @@
     },
     {
       "path": "desktop/src-tauri/src/ltc_aes67.rs",
-      "bytes": 78709,
-      "sha256": "3ac37522c3e33a89d976ad824297de3f5bf61192cd3b85d6c9992b4d42296c1e"
+      "bytes": 78867,
+      "sha256": "b7822d022f75bf56e997be345021cc96602cfd5cb19be12eef09f86964116b65"
     },
     {
       "path": "desktop/src-tauri/src/ltc_device.rs",
@@ -2168,8 +2168,8 @@
     },
     {
       "path": "desktop/src-tauri/src/timecode.rs",
-      "bytes": 284995,
-      "sha256": "7f63c51cd374b9b81fb8657fd57a7a14564ae93fe86c0d8249cbe2f7004485ac"
+      "bytes": 285027,
+      "sha256": "982d6014d5092e4639e911da337be7307da5cb75e542f9a2f8fb6c2a7673de6c"
     },
     {
       "path": "desktop/src-tauri/src/ui_vault.rs",
@@ -3594,10 +3594,10 @@
     {
       "path": "desktop/release-notes/provenance.json",
       "bytes": 30363,
-      "sha256": "cd7445b4a047fbcb447076578b5f11cc40b178f120e875a4f65d8eac0a624349"
+      "sha256": "9afb302387f5445c2087ab6fae2b2fb2ecc6d715a3bf2d5a40bfe1fcae4b0f6f"
     }
   ],
-  "bytes": 25361722,
+  "bytes": 25361912,
   "excludedTrackedPaths": 1115,
   "potentialSecrets": 0,
   "reviewFindings": 285,

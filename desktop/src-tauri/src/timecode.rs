@@ -2448,7 +2448,7 @@ impl TimecodeState {
     pub(crate) fn resume_aes67_ltc(
         &self,
         generation: u64,
-        cue_revision: u64,
+        revisions: (u64, u64),
         position: TimecodePosition,
         now: std::time::Instant,
     ) -> Result<(), &'static str> {
@@ -2458,8 +2458,8 @@ impl TimecodeState {
         if gate.ltc != Some(LtcSource::Aes67(generation)) {
             return Err("The AES67 input no longer owns the timecode clock.");
         }
-        if gate.cue_revision != cue_revision {
-            return Err("The cue settings changed during the interruption. Arm again to follow the current list.");
+        if Self::recovery_revisions(&gate, generation) != Some(revisions) {
+            return Err("The cue settings or macro library changed during the interruption. Arm again to continue.");
         }
         self.follow_aes67_position(&mut gate, generation, position, now).ok_or("The timecode clock is unavailable.")?;
         Ok(())
@@ -3280,8 +3280,8 @@ mod tests {
             _ => panic!("the head must be admitted"),
         };
         action.submitted("fixture-macro");
-        let (revision, _) = state.lose_aes67_ltc(1).unwrap();
-        state.resume_aes67_ltc(1, revision, at(74), now).unwrap();
+        let revisions = state.lose_aes67_ltc(1).unwrap();
+        state.resume_aes67_ltc(1, revisions, at(74), now).unwrap();
         state.accept_aes67_ltc(1, at(75), now).unwrap();
         assert!(matches!(state.claim_cue_dispatch(running, "legacy", 1), Ok(CueDispatchAdmission::Settled)));
         let remaining = state.pending_cues();
