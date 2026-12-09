@@ -11,9 +11,9 @@ and combine console actions with MIDI/OSC messages and operator HUDs. Incoming
 MIDI/OSC bindings and LTC/MTC cues provide additional ways to launch sequences.
 Keep mixing with your console or preferred control app.
 
-[![Download for Apple Silicon — v0.3.2 beta](assets/product/download-mac.svg)](https://github.com/marmoles-supply/wing-controller/releases/download/v0.3.2/WING_CONTROLLER_v0.3.2_AppleSilicon.dmg)
+[![Download for Apple Silicon — v0.3.3 beta](assets/product/download-mac.svg)](https://github.com/marmoles-supply/wing-controller/releases/download/v0.3.3/WING_CONTROLLER_v0.3.3_AppleSilicon.dmg)
 
-[Installation guide](docs/INSTALLATION.md) · [Release notes and checksums](https://github.com/marmoles-supply/wing-controller/releases/tag/v0.3.2) · [Operator guide](docs/guide/README.md) · [Feedback](https://github.com/marmoles-supply/wing-controller/issues/new/choose) · [Español](README.es.md)
+[Installation guide](docs/INSTALLATION.md) · [Release notes and checksums](https://github.com/marmoles-supply/wing-controller/releases/tag/v0.3.3) · [Operator guide](docs/guide/README.md) · [Feedback](https://github.com/marmoles-supply/wing-controller/issues/new/choose) · [Español](README.es.md)
 
 **Apple Silicon / M-series Macs only.** The application is self-signed and **not notarised by Apple**; the installation guide
 explains first-launch approval.
@@ -30,7 +30,7 @@ and help with [community testing](docs/COMMUNITY_TESTING.md).
 
 ## Install
 
-1. **[Download the Mac DMG](https://github.com/marmoles-supply/wing-controller/releases/download/v0.3.2/WING_CONTROLLER_v0.3.2_AppleSilicon.dmg)** from this repository's Releases. Check it against `SHA256SUMS.txt` from the same release.
+1. **[Download the Mac DMG](https://github.com/marmoles-supply/wing-controller/releases/download/v0.3.3/WING_CONTROLLER_v0.3.3_AppleSilicon.dmg)** from this repository's Releases. Check it against `SHA256SUMS.txt` from the same release.
 2. Open the DMG and **drag WING CONTROLLER.app to Applications**.
 3. **Eject the DMG**, then open the copy in Applications. If macOS blocks it, follow the [first-launch instructions](docs/INSTALLATION.md#first-launch-on-macos).
 
@@ -191,7 +191,15 @@ same action sequence as console operations and HUD messages.
 
 LTC (audio timecode), MTC (MIDI timecode) and cue tools are included in the beta:
 inspect LTC WAV files, follow timecode inputs and associate cue positions with
-macros. [Timecode guide](docs/guide/13-timecode.md). Hardware and third-party
+macros. [Timecode guide](docs/guide/13-timecode.md).
+
+The beta receives native LTC from a configured AES67 stream. It offers optional
+cue rearming after a short cut and a separate verified mute-state recovery mode.
+The validation record distinguishes the continuous physical rehearsal from the
+release's outstanding cut-to-OSC measurement.
+[AES67 LTC validation](docs/guide/aes67-ltc-validation.md).
+
+Hardware and third-party
 workflows need community testing; see the [testing priorities](docs/COMMUNITY_TESTING.md#what-needs-testing).
 
 ## Help improve it
@@ -222,7 +230,7 @@ and Spanish reports are welcome. A GitHub account is needed to submit a report.
 | Intel / Windows / Linux | No supported desktop installer |
 | WING consoles | WING-family protocols; model, firmware and feature availability vary |
 | Mobile | Original Expo source retained; mobile work is parked |
-| Release | [v0.3.2 community beta](https://github.com/marmoles-supply/wing-controller/releases/tag/v0.3.2) |
+| Release | [v0.3.3 community beta](https://github.com/marmoles-supply/wing-controller/releases/tag/v0.3.3) |
 
 Read [known limitations](docs/KNOWN_LIMITATIONS.md) before relying on a feature.
 The [package validation](docs/RELEASE_VALIDATION_0.3.2.md) records checks of the

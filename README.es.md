@@ -13,9 +13,9 @@ mensajes MIDI/OSC y HUD para el operador. Las asignaciones MIDI/OSC entrantes y
 los cues LTC/MTC ofrecen otras formas de lanzar secuencias. Sigue mezclando con
 la consola o con tu aplicación de control habitual.
 
-**[Descargar para Mac Apple Silicon — v0.3.2 beta](https://github.com/marmoles-supply/wing-controller/releases/download/v0.3.2/WING_CONTROLLER_v0.3.2_AppleSilicon.dmg)**
+**[Descargar para Mac Apple Silicon — v0.3.3 beta](https://github.com/marmoles-supply/wing-controller/releases/download/v0.3.3/WING_CONTROLLER_v0.3.3_AppleSilicon.dmg)**
 
-[Instalación paso a paso](docs/INSTALLATION.es.md) · [Release y checksums](https://github.com/marmoles-supply/wing-controller/releases/tag/v0.3.2) · [Guía de uso, en inglés](docs/guide/README.md) · [Feedback](https://github.com/marmoles-supply/wing-controller/issues/new/choose) · [English](README.md)
+[Instalación paso a paso](docs/INSTALLATION.es.md) · [Release y checksums](https://github.com/marmoles-supply/wing-controller/releases/tag/v0.3.3) · [Guía de uso, en inglés](docs/guide/README.md) · [Feedback](https://github.com/marmoles-supply/wing-controller/issues/new/choose) · [English](README.md)
 
 **Solo para Mac Apple Silicon / serie M.** Está firmada con un certificado propio, **sin notarización de Apple**. La guía explica cómo autorizar la primera
 apertura. No hay instalador compatible con Intel, Windows o Linux; tampoco se ha
@@ -173,6 +173,12 @@ MIDI/OSC y mensajes HUD. [Configuración inter-app, en inglés](docs/guide/12-mi
 Incluye herramientas de LTC (timecode de audio), MTC (timecode MIDI) y cues en
 beta: analizar archivos WAV de LTC, seguir entradas de timecode y asociar
 posiciones a macros. [Guía de timecode, en inglés](docs/guide/13-timecode.md).
+
+La beta incluye recepción de LTC nativo desde un flujo AES67 configurado, con
+recuperación opcional tras un corte corto en la misma línea temporal. El registro
+recoge las pruebas offline y las mediciones pendientes en hardware.
+[Validación de LTC por AES67, en inglés](docs/guide/aes67-ltc-validation.md).
+
 Los recorridos con hardware y otras aplicaciones necesitan pruebas de la
 comunidad; consulta las [prioridades](docs/COMMUNITY_TESTING.md#what-needs-testing).
 

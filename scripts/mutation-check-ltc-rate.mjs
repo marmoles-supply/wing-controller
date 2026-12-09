@@ -85,14 +85,24 @@ export function classify(expect, { code, output, timedOut, cargo = false }) {
 // target is not found is reported as stale rather than silently skipped.
 const mutations = [
   {
+    name: "AES67 Arm remains available after losing lock",
+    file: HTML,
+    kind: "browser",
+    edits: [{
+      from: '        aes67Control("arm").hidden = !status.locked && !status.recovering;',
+      to: '        aes67Control("arm").hidden = !status.open;',
+    }],
+    expect: /loss removes Arm until the backend reports a fresh lock/,
+  },
+  {
     // The defect the owner reported, in its first half: the selector changes and **reaches nothing**. Without the
     // listener the page does not even say it is doing anything, which is what the assertion below names.
     name: "the rate selector that reaches nothing (the owner's \"no cambia nada\")",
     file: HTML,
     kind: "browser",
     edits: [{
-      from: `              document.getElementById("timecode-ltc-rate")?.addEventListener("change", applyLtcRateChange);`,
-      to: `              // mutated: choosing a rate applies to nothing at all`,
+      from: `        document.getElementById("timecode-ltc-rate")?.addEventListener("change", applyLtcRateChange);`,
+      to: `        // mutated: choosing a rate applies to nothing at all`,
     }],
     expect: /the page must say what it is doing before it waits/,
   },

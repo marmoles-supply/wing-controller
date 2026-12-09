@@ -14,9 +14,10 @@
 # only as a list in the project's head, so a release could be declared verified without anyone able to
 # say which checks ran. Every line prints PASS or FAIL and the script exits non-zero on the first FAIL.
 #
-# Usage: ./scripts/verify-install.sh <version> [--install] [--no-mount]
+# Usage: ./scripts/verify-install.sh <version> [--install | --artifacts-only] [--no-mount]
 #   <version>   the version under dist/, with or without the leading v (e.g. 0.2.61)
 #   --install   copy the app into /Applications over whatever is there (a state change: off by default)
+#   --artifacts-only  leave the installed application out of verification
 #   --no-mount  skip the DMG mount check (for a machine that cannot mount images)
 
 set -uo pipefail
@@ -26,11 +27,12 @@ cd "$ROOT_DIR"
 
 VERSION="${1:-}"
 if [ -z "$VERSION" ]; then
-  echo "usage: $0 <version> [--install] [--no-mount]" >&2
+  echo "usage: $0 <version> [--install | --artifacts-only] [--no-mount]" >&2
   exit 2
 fi
 VERSION="${VERSION#v}"
 INSTALL=0
+ARTIFACTS_ONLY=0
 MOUNT_CHECK=1
 # A machine with nothing installed used to skip four checks (icon, version, signature, single instance) and
 # still print "ALL CHECKS PASSED": the release verification could pass having verified nothing (audit
@@ -39,11 +41,16 @@ ALLOW_MISSING_INSTALL=0
 for arg in "${@:2}"; do
   case "$arg" in
     --install) INSTALL=1 ;;
+    --artifacts-only) ARTIFACTS_ONLY=1 ;;
     --no-mount) MOUNT_CHECK=0 ;;
     --allow-missing-install) ALLOW_MISSING_INSTALL=1 ;;
     *) echo "unknown argument: $arg" >&2; exit 2 ;;
   esac
 done
+if [ "$INSTALL" -eq 1 ] && [ "$ARTIFACTS_ONLY" -eq 1 ]; then
+  echo "--install and --artifacts-only cannot be combined" >&2
+  exit 2
+fi
 
 FAILED=0
 pass() { printf '%-58s%s\n' "$1" "PASS"; }
@@ -641,7 +648,9 @@ if [ "$INSTALL" -eq 1 ]; then
     ./scripts/set-custom-icon.sh "$APP_INSTALLED" >/dev/null 2>&1 || true
   fi
 fi
-if [ -d "$APP_INSTALLED" ]; then
+if [ "$ARTIFACTS_ONLY" -eq 1 ]; then
+  printf '%-58s%s\n' "installed copy" "SKIP (--artifacts-only)"
+elif [ -d "$APP_INSTALLED" ]; then
   if ./scripts/set-custom-icon.sh --check "$APP_INSTALLED" >/dev/null 2>&1; then
     pass "installed copy keeps its custom icon"
   else

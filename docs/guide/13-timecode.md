@@ -16,7 +16,7 @@ arrived), and in the **clock window** for a second screen.
 | --- | --- | --- |
 | **SMPTE** | The numbering itself: hours, minutes, seconds and frames, at a frame rate | — |
 | **MTC** | *MIDI Time Code*: that position sent as MIDI messages | A MIDI port. This application already speaks MIDI, so MTC needs **no new device and no new permission** |
-| **LTC** | *Linear Time Code*: the same position recorded as an **audio** signal | A WAV file, or an audio input (an interface, or a virtual audio device another application feeds) |
+| **LTC** | *Linear Time Code*: the same position recorded as an **audio** signal | A WAV file, an audio input or a configured AES67 stream |
 
 **MTC carries a rate code**: 24, 25, 29.97 drop-frame or 30. The receiver reads that code automatically. Quarter-frame reception compensates the two-frame transmission delay in the direction of travel; a full-frame locate specifies its position directly. Invalid fields and incomplete, reordered or stale quarter-frame cycles are refused. Fractional 23.976 timing cannot be distinguished from 24 by the MTC rate code alone. LTC input uses the rate selected for the audio source.
 
@@ -48,9 +48,29 @@ description macOS shows and the entitlement the hardened runtime checks. Two pra
   built-in microphone hears the room, not timecode;
 - the input closes when you press **Stop listening**, and it also closes when you switch the feature off.
 
+## LTC from AES67
+
+In **AES67 LTC input**, enter the receiving interface name or local IPv4 address, the stream's multicast group and RTP port, the dynamic payload type, the sender IPv4 address and the LTC format. Use a single-channel **L24 at 48 kHz** stream. Copy the media fields from the stream description. Stream settings apply when you press **Listen for AES67**. Allow **Local Network** access if macOS asks.
+
+Once the input reports **LTC locked**, press **Arm AES67 cues** to follow the current position. Start the signal with enough pre-roll to lock and arm before the first cue. **Disarm AES67 cues** keeps receiving while it pauses the show clock. **Stop AES67** closes the receiver and releases the clock. An open AES67 input reserves it even while acquiring or disarmed. Close an open audio input before listening for AES67.
+
+A discontinuity, silence or stopped stream clears the clock and disarms the receiver. By default, arm at the new position after the signal locks. No cues are crossed during the gap and already spent cues remain spent. In sequential drive, use **Go** to start a new countdown after a break. AES67 input supplies timecode from the waveform. Shared-clock audio playback and AES67 transmission are outside this input's scope.
+
+For automatic recovery after a short cut, select **Resume cues automatically after a short cut on the same timeline** before listening. The initial lock still requires **Arm AES67 cues**. After a cut, the receiver will recover for up to two seconds from the last followed frame, while the sender and the timeline still agree. It anchors at the recovered position and starts crossing from the following frame. **Cancel automatic recovery** withdraws that permission during the wait. A seek, a different source or a long cut calls for another **Arm AES67 cues**. Sequential advance still requires a new **Go**.
+
+For state recovery after a network cut, connect the WING with **Auto-reconnect** enabled, then select **Restore ON/OFF mutes and resume after a network cut** before listening. The initial arm is manual. The application keeps waiting until the source returns or you cancel. It resumes after a fresh OSC read and a new LTC lock that agrees with the previous source, format and elapsed position. A restarted RTP sender must still agree with the elapsed LTC. A seek or a signal that does not match leaves the cue list disarmed.
+
+Recovery reads the destinations of missed absolute channel and bus mutes, changes only the values that differ and checks the replies. The cue list follows the next crossing automatically. Once-per-show cues, mixed macros and non-mute actions are omitted from recovery and shown in its report. An unreadable destination is reported as unconfirmed if the control link still answers. The report is separate from the cue history. Changing the list, offset, library or source invalidates an in-progress recovery.
+
+A manual AES67 arm sets a new recovery baseline. After moving back on the same timeline it makes eligible Pass cues after the new position available again. Failed writes from an earlier baseline stay in Last Run. Once-per-show cues retain their spent marks until **Reset cues**. A stop or loss cancels AES67 crossings that have yet to enter the macro runner. **Cancel automatic recovery**, **Disconnect / Stop** and **PANIC STOP** withdraw automatic recovery until the next manual Arm. The **Stop** button next to Shoot controls the test action. After editing the macro library, stop and reopen the AES67 listener to enable automatic recovery with the new macros.
+
 ## Cues
 
 A cue is a position and the macro it fires.
+
+Cue macros are admitted in receipt order. The next cue waits until the current cue macro completes or has a recorded outcome, including after a window reload. A timed crossing that waits two seconds for admission is recorded as **Cancelled**. This deadline applies to timed crossings. **Go** can still be used with a sequential list. Switching to Monitor, replacing the list or resetting the cues cancels queued orders. An already admitted macro can finish. Manual macro commands and meter-triggered actions use their own scheduling rules.
+
+Last Run records the cue decision and the macro outcome separately. A completed backend report can also identify the macro, its sending socket port and the number of packets reported by the runner. **Execution unknown** means the macro was submitted and its result is unavailable. Use OSC readback to establish what the console received.
 
 **The list is read in Properties and edited in the LTC window.** The Timecode page in Settings shows you the whole
 list — each cue's position, its name, its number and where it stands — with the search box, the offset it is running
@@ -70,28 +90,28 @@ you do it.
 
 The rules a show depends on, and they are worth reading once:
 
-- the **first** position only **arms** the engine: a source that appears at 02:00 does not fire every cue before it;
+- the **first** followed position sets the cue engine’s starting point. With AES67, **Arm AES67 cues** sets that point at the current LTC frame;
 - playing **into** a cue fires it, **once**;
-- a **seek** past cues does **not** fire them, and **names every one it skipped** in the log — a scene skipped by a
+- for MTC and device LTC, a **seek** past cues names every one it skipped in the log — a scene skipped by a
   seek that leaves no trace is how twenty minutes of a rehearsal get lost;
-- **what counts as a seek is a jump of more than 25 frames** — about a second, and it is a *frame* count rather than a
+- **with MTC and device LTC, what counts as a seek is a jump of more than 25 frames** — about a second, and it is a *frame* count rather than a
   time, so it is a little under a second at 30 fps and a little over at 24. That number is worth knowing because it is
   the line between *playing into* a cue and *passing* it: a move of 25 frames or less fires the cues it crosses, and
   anything larger names them as skipped. So a small hop — an operator nudging the machine forward — fires; a real move
   — jumping to another scene — does not.
-- **and a skip says which kind of skip it was.** A cue crossed because the show was moved and a cue crossed because the
+- **with MTC and device LTC, a skip says which kind of skip it was.** A cue crossed because the show was moved and a cue crossed because the
   timecode had stopped arriving and came back somewhere else used to read identically, and they are not the same event:
   one is a decision somebody made, the other is a **fault to go and look at**. The line reads *"the position jumped
   3.2 s"* in the first case and *"the timecode had stopped arriving for 1.2 s"* in the second. There is a **third** —
   *"the position moved"* — for the times the engine could not measure which it was, which is the first position after a list
   is installed or a source that has just been opened. The three readings share no words, so none can be mistaken for another.
   The same reason appears on the clock window, in the cue summary and in the log;
-- moving **backwards** re-arms what is now ahead, and says so;
+- with MTC and device LTC, moving **backwards** re-arms what is now ahead. With AES67, it disarms the input until you re-arm it at a locked position;
 - two cues at one position both fire, in the order they are listed;
 - a cue with **no macro chosen** fires nothing and says so, rather than firing the first macro in the library;
-- **repeat** is three policies and not a switch: **once per pass** (the default — going back re-arms it), **every
-  crossing** (it fires each time the position passes it), and **once in the show** (going back does not re-arm it, so a
-  one-off announcement stays a one-off). **enabled** parks a cue without deleting it.
+- **repeat** has three policies: **once per pass** (the default), **every crossing**, and **once in the show**.
+  With MTC or device LTC, going back re-arms cues marked once per pass. With AES67, reacquisition preserves spent
+  cues. Saving the cue list re-arms its cues. **Enabled** parks a cue without deleting it.
 
 A cue is written when you press **Save** in the LTC window, and changing the list is refused while **Live Safe Mode**
 is on — where a cue goes is part of what the show will do. The clock window has the same three repeat policies on its
@@ -154,14 +174,13 @@ output is not implemented. External receiver timing still needs a rehearsal meas
 
 ## Limits worth knowing
 
-- **The audio input has not been proved against a real signal.** The codec is proved by generating LTC in its own
-  tests; an interface feeding real timecode is a rehearsal item, and this guide says so rather than implying
-  otherwise.
+- **Rehearse the input with your source.** Independent device-audio interoperability and end-to-end AES67 cue timing
+  still need hardware tests.
 - **LTC does not carry its frame rate.** Choose it deliberately; a wrong rate decodes positions that cannot exist,
   and they are refused.
-- **A position that stops arriving keeps being shown**, marked as stale. That is deliberate: an operator mid-show
-  needs to know where the show *was*, and whether to trust it.
-- **An open LTC input owns the clock until it is stopped or dies.** MIDI triggers and output remain available,
+- **MTC and device LTC mark the last position as stale when it stops arriving.** AES67 clears the followed position
+  and reports its own lock and arm status.
+- **An open device LTC input owns the clock until it is stopped or dies.** MIDI triggers and output remain available,
   but arriving MTC cannot overwrite LTC. After LTC is retired, the next valid MTC position acquires the clock and
   arms the cue engine afresh. A stale but still-open LTC input does not silently fail over. Merely opening MIDI
   ports, or receiving ordinary notes, does not change the source or re-arm cues.

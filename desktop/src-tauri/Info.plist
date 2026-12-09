@@ -14,6 +14,8 @@
 -->
 <plist version="1.0">
 <dict>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>WING CONTROLLER uses the local network to connect to consoles and receive the AES67 timecode stream you select.</string>
     <key>NSMicrophoneUsageDescription</key>
     <string>WING CONTROLLER reads timecode (LTC) from an audio input when you ask it to in Settings → Timecode. It listens only while you have started it, and stops when you do.</string>
 </dict>

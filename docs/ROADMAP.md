@@ -16,12 +16,16 @@ maintenance. An unchecked task is not automatically a reproduced runtime defect.
   file failures, restart and recover the exact original station. Record which
   stores committed. Decide whether a durable transaction journal is justified
   from those results; do not choose a database before defining the data contract.
-- [ ] **LTC-01 — Validate real LTC input.** The owner has not tested LTC. Generated
-  codec fixtures do not establish interoperability. Use an independent generator
+- [ ] **LTC-01 — Validate independent device-audio LTC input.** Generated
+  codec fixtures do not establish device-audio interoperability. Use an independent generator
   and audio interface at supported rates; record lock time, decoded positions,
   channel selection, level/noise/silence, rate changes and unplug/replug. Cover
   armed cues and stale callbacks during source changes. Publish a sanitised test
   report with tolerances, not a claim based on our own encoder/decoder round trip.
+- [ ] **AES67-01 — Validate recovery and cue dispatch on hardware.** Measure a short
+  interruption and a cable disconnect with the signed macOS application. Verify
+  the cue ledger and OSC writes around the interruption.
+  [AES67 LTC validation](guide/aes67-ltc-validation.md).
 - [ ] **MTC-01 — Measure an independent MTC receiver.** Cover fractional rates,
   drop-frame, source/rate changes, jumps, silence and late deadlines. Validate
   23.976 cadence with rate code 24; reverse positions are locates, not reverse

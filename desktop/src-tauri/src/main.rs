@@ -349,6 +349,16 @@ struct ActionSession {
     generation: u64,
     macros: std::collections::HashMap<String, ShowActionRuntime>,
 }
+impl ActionSession {
+    fn stream_for(&self, destination: Ipv4Addr) -> Result<Arc<AtomicBool>, String> {
+        let stop = self.stop.as_ref().filter(|stop| !stop.load(Ordering::SeqCst))
+            .ok_or_else(|| "The live session has stopped; reconnect before sending".to_string())?;
+        if self.destination != Some(destination) {
+            return Err("The requested destination differs from the connected console; reconnect to that destination before sending".to_string());
+        }
+        Ok(stop.clone())
+    }
+}
 static ACTION_SESSION: OnceLock<Mutex<ActionSession>> = OnceLock::new();
 fn action_session() -> &'static Mutex<ActionSession> {
     ACTION_SESSION.get_or_init(|| Mutex::new(ActionSession::default()))
@@ -361,16 +371,12 @@ struct ActionLease {
 impl ActionLease {
     fn admit(destination: Ipv4Addr) -> Result<Self, String> {
         let session = action_session().lock().map_err(|_| "The live session is unavailable".to_string())?;
-        let stop = session.stop.as_ref().filter(|stop| !stop.load(Ordering::SeqCst))
-            .ok_or_else(|| "The live session has stopped; reconnect before sending".to_string())?;
-        if session.destination != Some(destination) {
-            return Err("The requested destination differs from the connected console; reconnect to that destination before sending".to_string());
-        }
+        let stream_stop = session.stream_for(destination)?;
         let cancel = Arc::new(AtomicBool::new(false));
         // Admission and stop share the session lock. A stop during route discovery
         // raises these flags, and a later reconnect cannot revive this lease.
         register_test_action_run(cancel.clone());
-        Ok(Self { stream_stop: stop.clone(), cancel, generation: session.generation })
+        Ok(Self { stream_stop, cancel, generation: session.generation })
     }
 }
 impl Drop for ActionLease {
@@ -1794,6 +1800,8 @@ struct ActionRunResultDto {
     target: String,
     bytes: usize,
     packets: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source_port: Option<u16>,
     packet_hex: String,
     verification_mismatch_count: usize,
     steps: Vec<ActionStepRunDto>,
@@ -1817,7 +1825,7 @@ impl QueuedShowAction {
     fn refuse(self, status: &'static str) {
         if let Some(reply) = self.completion {
             let _ = reply.try_send(Ok(ActionRunResultDto {
-                status, target: String::new(), bytes: 0, packets: 0,
+                status, target: String::new(), bytes: 0, packets: 0, source_port: None,
                 packet_hex: String::new(), verification_mismatch_count: 0,
                 steps: self.action.steps.iter().map(ActionStepRunDto::new).collect(),
             }));
@@ -3313,12 +3321,44 @@ fn send_osc_message(
 #[tauri::command(async)]
 fn fire_macro(
     state: tauri::State<'_, LiveSafetyState>,
+    midi: tauri::State<'_, InterAppMidiState>,
     app: tauri::AppHandle,
     wing_ip: String,
     network_interface: Option<String>,
     network_strict: Option<bool>,
     config: ShowRunnerConfigDto,
-) -> Result<ActionRunResultDto, String> {
+    cue_receipt: Option<CueMacroReceipt>,
+) -> Result<Option<ActionRunResultDto>, String> {
+    let timecode = midi.runtime.timecode();
+    let mut config = config;
+    let mut cue = if let Some(receipt) = cue_receipt {
+        let dispatch = match timecode.claim_cue_dispatch(receipt.seq, &config.id, receipt.macro_index)? {
+            timecode::CueDispatchAdmission::Admitted(dispatch) => dispatch,
+            timecode::CueDispatchAdmission::Settled => return Ok(None),
+            timecode::CueDispatchAdmission::Waiting => return Ok(Some(ActionRunResultDto {
+                status: "cue_waiting", target: String::new(), bytes: 0, packets: 0, source_port: None, packet_hex: String::new(),
+                verification_mismatch_count: 0, steps: Vec::new(),
+            })),
+        };
+        // The padlock belongs to the window. Settle its refusal under the same reservation
+        // as a firing attempt, so a replay cannot run the macro after the lock is turned off.
+        if receipt.blocked_by_live_safe_mode {
+            dispatch.finish(timecode::CueOutcome::Blocked);
+            return Ok(None);
+        }
+        // A reloading window can still hold an older snapshot for the same macro ID.
+        // Only the saved definition may run for an automatic cue.
+        let library = normalize_macro_library(read_recovery_macro_library()?);
+        config = if dispatch.stable_macro_id {
+            library.macros.into_iter().find(|saved| saved.id == config.id)
+        } else {
+            library.macros.into_iter().nth(receipt.macro_index).filter(|saved| saved.id == config.id)
+        }
+        .ok_or("The saved macro for this timecode cue changed or is missing.")?;
+        Some(dispatch)
+    } else {
+        None
+    };
     refuse_console_write(&app, &state, "firing a macro at the console")?;
     let wing_ip = wing_ip.trim().to_string();
     if wing_ip.is_empty() {
@@ -3356,12 +3396,26 @@ fn fire_macro(
             ShowActionRuntime::new(config.id.clone(), config.id.clone(), config.name.clone())).clone()
     };
     let (reply, result) = std::sync::mpsc::sync_channel(1);
+    if let Some(cue) = cue.as_mut() { cue.submitted(&config.id); }
     submit_show_action(&app, lease.stream_stop.clone(), runtime, QueuedShowAction {
         wing_ip, local_ip, action, cancel: lease.cancel.clone(), completion: Some(reply),
         meter_cooldown: Duration::ZERO,
     }, &config.macro_overlap_strategy);
-    result.recv().map_err(|_| "The macro runner stopped without an outcome".to_string())?
-
+    let report = result.recv().map_err(|_| "The macro runner stopped without an outcome".to_string())??;
+    if let Some(mut cue) = cue {
+        cue.report(report.source_port, report.packets);
+        use timecode::CueOutcome;
+        let outcome = match report.status {
+            RUN_STATUS_COMPLETED => CueOutcome::Delivered,
+            RUN_STATUS_COMPLETED_UNCONFIRMED => CueOutcome::Unconfirmed,
+            "cancelled" => CueOutcome::Cancelled,
+            "dropped" => CueOutcome::Dropped,
+            "superseded" => CueOutcome::Superseded,
+            _ => CueOutcome::ExecutionUnknown,
+        };
+        cue.finish(outcome);
+    }
+    Ok(Some(report))
 }
 
 #[tauri::command(async)]
@@ -3975,6 +4029,7 @@ fn quit_app(app: tauri::AppHandle) -> Result<(), String> {
     // the format cannot drift between a save and a quit.
     stop_active_stream()?;
     let midi = app.state::<InterAppMidiState>();
+    midi.aes67_ltc_input.stop();
     midi.ltc_input.handle().close();
     midi.runtime.close();
     flush_timecode_as_run_for(&midi.runtime.timecode())?;
@@ -4404,6 +4459,8 @@ mod ltc;
 // LTC from an audio input (Phase T4): the one step that needs a device and macOS's audio-input permission, and the
 // reason the plan puts it last.
 mod ltc_device;
+mod ltc_aes67;
+mod ltc_state_recovery;
 
 // Timecode (Phase T1 of docs/TIMECODE_PLAN.md): the position type every source produces — MTC today, LTC later —
 // with its arithmetic and the MTC decoder. Pure, so the gate can test the drop-frame boundaries without hardware.
@@ -4621,6 +4678,7 @@ struct InterAppMidiState {
     /// The LTC audio input, closed until asked for. It lives here because it feeds the **same** timecode state the
     /// MIDI port feeds: one door for positions, whatever the transport.
     ltc_input: ltc_device::LtcInput,
+    aes67_ltc_input: ltc_aes67::Aes67Input,
 }
 
 /// What the operator has switched on. The listing command reads it so the interface can say what will happen;
@@ -5038,6 +5096,240 @@ fn close_ltc_input(state: tauri::State<'_, InterAppMidiState>) -> Result<(), Str
     Ok(())
 }
 
+/// Open only a UDP receiver. The operator arms cue crossings separately once the LTC has locked.
+#[tauri::command]
+fn open_aes67_ltc(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, InterAppMidiState>,
+    descriptor: ltc_aes67::StreamDescriptor,
+    rate: String,
+) -> Result<ltc_aes67::ReceiverStatus, String> {
+    let console = descriptor.restore_on_off.then(|| RecoveryConsole::capture(&app)).transpose()?;
+    let carrier = console.as_ref().and_then(|console| console.carrier.clone());
+    let status = state.aes67_ltc_input.start(
+        inter_app_is_enabled, descriptor, ltc_input_rate(&rate)?, state.runtime.timecode(), carrier,
+    )?;
+    if let Some(console) = console {
+        let generation = status.socket_epoch.generation;
+        let worker = std::thread::Builder::new().name("aes67-state-recovery".into())
+            .spawn(move || console.follow(app, generation));
+        if let Err(error) = worker {
+            state.aes67_ltc_input.stop();
+            return Err(format!("Could not start AES67 state recovery ({error})."));
+        }
+    }
+    Ok(status)
+}
+
+struct RecoveryConsole {
+    ip: Ipv4Addr,
+    interface: Option<String>,
+    carrier: Option<ltc_aes67::ControlCarrier>,
+    identity: Vec<u8>,
+    library: Vec<u8>,
+    macros: ltc_state_recovery::RecoveryMacros,
+}
+
+fn recovery_console_session(app: &tauri::AppHandle, ip: Ipv4Addr) -> Option<u64> {
+    let backend = app.try_state::<BackendState>()?;
+    let state = backend.inner.lock().ok()?.state;
+    let session = action_session().lock().ok()?;
+    (state == "live" && session.destination == Some(ip)
+        && session.stop.as_ref().is_some_and(|stop| !stop.load(Ordering::SeqCst)))
+        .then_some(session.generation)
+}
+
+fn recoverable_macro(config: &ShowRunnerConfigDto) -> Option<ltc_state_recovery::MuteState> {
+    if !config.enabled || !config.conditions.is_empty()
+        || !config.trigger_category.trim().is_empty()
+        || !config.trigger_ids.trim().is_empty()
+        || !config.trigger_parameter.trim().is_empty()
+        || !action_steps_problems(&sendable_action_steps(config)).is_empty()
+    {
+        return None;
+    }
+    let action = configured_osc_action_for_config(config)?;
+    let mut mutes = ltc_state_recovery::MuteState::new();
+    for step in action.steps {
+        let value = step.value.trim().parse::<i32>().ok()?;
+        if step.mode != "set" || step.native_toggle || step.arg_kind != "int"
+            || !(0..=1).contains(&value) || step.addresses.is_empty()
+            || !step.addresses.iter().all(|address| ltc_state_recovery::mute_address(address))
+        {
+            return None;
+        }
+        mutes.extend(step.addresses.into_iter().map(|address| (address, value)));
+    }
+    Some(mutes)
+}
+
+fn read_recovery_macro_library() -> Result<MacroLibraryDto, String> {
+    let path = macro_library_path()?;
+    let payload = read_to_string_limited(&path, MAX_PERSISTED_BYTES, "the current macro library")?;
+    parse_macro_library_payload(&payload).map(|(library, _)| library)
+}
+
+impl RecoveryConsole {
+    fn capture(app: &tauri::AppHandle) -> Result<Self, String> {
+        let ip = action_session().lock().ok().and_then(|session| session.destination)
+            .filter(|ip| recovery_console_session(app, *ip).is_some())
+            .ok_or("Connect the WING before enabling automatic state recovery.")?;
+        let known = known_wing_route_slot().lock().ok().and_then(|slot| slot.clone())
+            .filter(|route| route.wing_ip == ip)
+            .ok_or("The WING control route is unavailable.")?;
+        let route = probe_wing_route(ip, known.preferred.as_deref(), known.strict)?;
+        let library = read_recovery_macro_library()?;
+        let macros = library.macros.iter().map(|config| {
+            let addresses = configured_osc_action_for_config(config).and_then(|action| {
+                (!action.steps.iter().any(|step| step.osc.is_some() || step.midi.is_some()))
+                    .then(|| action.steps.into_iter().flat_map(|step| step.addresses).collect())
+            });
+            (config.id.clone(), ltc_state_recovery::RecoveryMacro { mutes: recoverable_macro(config), addresses })
+        }).collect();
+        let fingerprint = serde_json::to_vec(&library.macros).map_err(|error| error.to_string())?;
+        let carrier = route.interface_name.clone()
+            .filter(|name| route.hub.carrier_active(name).is_some())
+            .map(|name| {
+                let hub = route.hub;
+                let check: ltc_aes67::ControlCarrier =
+                    Arc::new(move || hub.carrier_active(&name) == Some(true));
+                check
+            });
+        Ok(Self { ip, interface: route.interface_name, carrier, identity: route.reply, library: fingerprint, macros })
+    }
+
+    fn follow(self, app: tauri::AppHandle, generation: u64) {
+        let Some(midi) = app.try_state::<InterAppMidiState>() else { return; };
+        let input = &midi.aes67_ltc_input;
+        loop {
+            let session = recovery_console_session(&app, self.ip)
+                .filter(|_| self.carrier.as_ref().is_none_or(|active| active()));
+            if !input.observe_console(generation, session) { return; }
+            if let (Some(session), Some(ticket)) = (session, input.recovery_ticket()) {
+                let recovered = self.try_recovery(&app, input, session, &ticket);
+                if let Err(reason) = recovered {
+                    let _ = input.finish_state_recovery(&ticket, Err(&reason));
+                    emit_action_event(&app, "aes67_recovery_blocked", &reason, None, 0, None, None);
+                }
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    fn try_recovery(
+        &self,
+        app: &tauri::AppHandle,
+        input: &ltc_aes67::Aes67Input,
+        session: u64,
+        ticket: &ltc_aes67::StateRecoveryTicket,
+    ) -> Result<(), String> {
+        let Some(reservation) = ticket.clock.reserve_state_recovery(
+            ticket.generation, ticket.revisions, ticket.cancel.clone(),
+        ) else { return Ok(()); };
+        let cues = ticket.clock.aes67_recovery_cues(
+            ticket.generation, ticket.revisions.0, ticket.before, 0, ticket.advance, Some(ticket.failure_anchor),
+        )?;
+        let Some(cues) = cues else { return Ok(()); };
+        let library = read_recovery_macro_library()?;
+        if serde_json::to_vec(&library.macros).map_err(|error| error.to_string())? != self.library {
+            return Err("The macro library changed during the show. Stop AES67 and listen again with the current library.".into());
+        }
+        let plan = ltc_state_recovery::fold_cues(&cues, &self.macros);
+        let Ok(route) = probe_wing_route(self.ip, self.interface.as_deref(), self.interface.is_some()) else {
+            return Ok(());
+        };
+        if route.reply != self.identity {
+            return Err("A different WING answered. Automatic state recovery stopped.".into());
+        }
+        // A recovery uses the live stream stop and its own ticket. The Shoot
+        // button only cancels manual test actions, not AES67 show recovery.
+        let stream_stop = {
+            let current = action_session().lock().map_err(|_| "The WING session is unavailable.")?;
+            if current.generation != session || ticket.cancel.load(Ordering::SeqCst) { return Ok(()); }
+            let Ok(stream_stop) = current.stream_for(self.ip) else { return Ok(()); };
+            stream_stop
+        };
+        let remote = self.ip.to_string();
+        let probe = |path| read_leaf_state_matching(&route.hub, &remote, path, VERIFY_READ_TIMEOUT,
+            &stream_stop, &ticket.cancel, Some("sfi"));
+        // Maillot, Reading (Get) Parameter and Node data, section 3.1.0.
+        // Discovery alone cannot confirm the OSC leaf round trip.
+        let control_answers = || matches!(probe("/bus/1/mute"), Ok(OscStateValue::Int(0 | 1)));
+        if !control_answers() { return Ok(()); }
+        let mut writes = 0;
+        let mut confirmed = 0;
+        let mut incomplete = Vec::new();
+        for (path, value) in &plan.mutes {
+            if ticket.cancel.load(Ordering::SeqCst) || stream_stop.load(Ordering::SeqCst) {
+                return Ok(());
+            }
+            let expected = OscStateValue::Int(*value);
+            match probe(path) {
+                Ok(current) if current == expected => {
+                    confirmed += 1;
+                    continue;
+                }
+                Ok(OscStateValue::Int(0 | 1)) => {}
+                _ => {
+                    incomplete.push(path.as_str());
+                    continue;
+                }
+            }
+            if ticket.cancel.load(Ordering::SeqCst) || stream_stop.load(Ordering::SeqCst)
+                || self.carrier.as_ref().is_some_and(|active| !active())
+            {
+                return Ok(());
+            }
+            let packet = encode_message(path, &[OscArg::Int(*value)]).map_err(|error| error.to_string())?;
+            if send_rate_limited_osc(&route.hub, &packet, &console_osc_target(&remote),
+                Some(&stream_stop), Some(&ticket.cancel)).is_err()
+            {
+                return Ok(());
+            }
+            writes += 1;
+            if (0..2).any(|_| matches!(probe(path), Ok(actual) if actual == expected)) {
+                confirmed += 1;
+            } else {
+                incomplete.push(path.as_str());
+            }
+        }
+        if !incomplete.is_empty() && !control_answers() { return Ok(()); }
+        let current = action_session().lock().map_err(|_| "The WING session is unavailable.")?;
+        let same_session = current.generation == session && current.destination == Some(self.ip)
+            && !stream_stop.load(Ordering::SeqCst) && !ticket.cancel.load(Ordering::SeqCst);
+        let resumed = same_session && input.finish_state_recovery(ticket, Ok(()))?;
+        drop(current);
+        if resumed {
+            let message = format!("AES67 recovered at {}. Confirmed {confirmed} mute target(s). Unconfirmed mutes: {}. Skipped cue times: {}.",
+                ticket.through.describe(),
+                if incomplete.is_empty() { "none".into() } else { incomplete.join(", ") },
+                if plan.skipped.is_empty() { "none".into() } else { plan.skipped.join(", ") });
+            emit_action_event(app, "aes67_recovery_confirmed", &message, None, writes, None, None);
+        }
+        drop(reservation);
+        Ok(())
+    }
+}
+
+#[tauri::command]
+fn aes67_ltc_status(state: tauri::State<'_, InterAppMidiState>) -> ltc_aes67::ReceiverStatus {
+    state.aes67_ltc_input.status()
+}
+
+#[tauri::command]
+fn arm_aes67_ltc(
+    state: tauri::State<'_, InterAppMidiState>,
+    armed: bool,
+    socket_epoch: Option<ltc_aes67::SocketEpoch>,
+) -> Result<ltc_aes67::ReceiverStatus, String> {
+    state.aes67_ltc_input.set_armed(armed, socket_epoch)
+}
+
+#[tauri::command]
+fn close_aes67_ltc(state: tauri::State<'_, InterAppMidiState>) {
+    state.aes67_ltc_input.stop();
+}
+
 /// Ask macOS for permission to record, and say how many devices are visible afterwards.
 ///
 /// It exists because of a trap: the system's prompt appears when a stream **starts**, and until the permission is
@@ -5382,6 +5674,10 @@ struct TimecodeAsRunDto {
     schema_version: u32,
     #[serde(default)]
     lines: Vec<timecode::AsRunLine>,
+    // Older builds can still read the entire v1 record. They show these entries as awaiting
+    // confirmation, which is the closest status they have for an execution with no result.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    execution_unknown_seqs: Vec<u64>,
 }
 
 fn timecode_as_run_schema_version() -> u32 {
@@ -5403,7 +5699,15 @@ fn read_timecode_as_run(path: &std::path::Path) -> (Vec<timecode::AsRunLine>, Op
         Err(error) => return (Vec::new(), Some(format!("the as-run record could not be read: {error}"))),
     };
     match serde_json::from_str::<TimecodeAsRunDto>(&text) {
-        Ok(dto) => (dto.lines, None),
+        Ok(mut dto) => {
+            let unknown: HashSet<_> = dto.execution_unknown_seqs.into_iter().collect();
+            for line in &mut dto.lines {
+                if line.outcome.is_none() && unknown.contains(&line.seq) {
+                    line.outcome = Some(timecode::CueOutcome::ExecutionUnknown);
+                }
+            }
+            (dto.lines, None)
+        }
         Err(error) => (Vec::new(), Some(format!("the as-run record could not be parsed: {error}"))),
     }
 }
@@ -5417,10 +5721,18 @@ fn read_timecode_as_run(path: &std::path::Path) -> (Vec<timecode::AsRunLine>, Op
 /// It takes the path rather than resolving it, for the same reason the read does: a function that decides its own file
 /// is one a test cannot drive without writing into the operator's real Application Support folder.
 fn persist_timecode_as_run(path: &std::path::Path, lines: &[timecode::AsRunLine]) -> Result<(), String> {
-    let payload = serde_json::to_string_pretty(&TimecodeAsRunDto {
+    let mut dto = TimecodeAsRunDto {
         schema_version: timecode_as_run_schema_version(),
         lines: lines.to_vec(),
-    })
+        execution_unknown_seqs: Vec::new(),
+    };
+    for line in &mut dto.lines {
+        if line.outcome == Some(timecode::CueOutcome::ExecutionUnknown) {
+            dto.execution_unknown_seqs.push(line.seq);
+            line.outcome = None;
+        }
+    }
+    let payload = serde_json::to_string_pretty(&dto)
     .map_err(|error| format!("the as-run record could not be serialised: {error}"))?;
     write_json_with_recovery(path, &payload)
 }
@@ -5583,12 +5895,6 @@ fn apply_timecode_cues(
     announce: impl Fn(&timecode::StampedCueEvent) + Send + 'static,
 ) -> usize {
     let timecode = state.runtime.timecode();
-    // The offset travels with the list: both are what the show's timecode means, and installing one without the
-    // other would mean a rehearsal's adjustment silently disappearing.
-    timecode.set_offset_frames(cues.offset_frames);
-    // And so does the drive mode: it is how this list is run, so it arrives with the list rather than as a separate
-    // setting that a list change could leave behind.
-    timecode.set_drive(cues.drive);
     // Installing a new list ends the previous consumer: dropping its sender is what its `recv()` notices, so a
     // second install cannot leave two threads announcing the same ledger.
     //
@@ -5611,7 +5917,7 @@ fn apply_timecode_cues(
             }
         }
     });
-    timecode.configure_cues(cues.cues.clone(), Some(sender))
+    timecode.configure_cues_with_settings(cues.cues.clone(), Some(sender), cues.offset_frames, cues.drive)
 }
 
 /// Install a cue list: write it, then hand it to the engine.
@@ -6219,6 +6525,15 @@ struct CueConfirmation {
     outcome: timecode::CueOutcome,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CueMacroReceipt {
+    seq: u64,
+    macro_index: usize,
+    #[serde(default)]
+    blocked_by_live_safe_mode: bool,
+}
+
 /// What the engine has dealt with, for the **last run** view: the record that survives a restart.
 ///
 /// **Asked for when the operator opens the view, and deliberately NOT on the poll.** `TimecodeSnapshot` is a DTO of
@@ -6250,7 +6565,9 @@ fn timecode_as_run(
 fn timecode_pending_cues(
     state: tauri::State<'_, InterAppMidiState>,
 ) -> Result<Vec<timecode::StampedCueEvent>, String> {
-    Ok(state.runtime.timecode().pending_cues())
+    let timecode = state.runtime.timecode();
+    timecode.expire_pending_cue_orders(Instant::now());
+    Ok(timecode.pending_cues())
 }
 
 /// The window answers for the orders it was given: what it did with each, by receipt.
@@ -6262,12 +6579,27 @@ fn timecode_pending_cues(
 fn confirm_timecode_cues(
     state: tauri::State<'_, InterAppMidiState>,
     confirmations: Vec<CueConfirmation>,
+    verify_missing_macro: Option<bool>,
 ) -> Result<usize, String> {
     let answers: Vec<(u64, timecode::CueOutcome)> = confirmations
         .into_iter()
         .map(|confirmation| (confirmation.seq, confirmation.outcome))
         .collect();
-    Ok(state.runtime.timecode().confirm_cues(&answers))
+    let timecode = state.runtime.timecode();
+    if verify_missing_macro != Some(true) {
+        return Ok(timecode.confirm_window_cues(&answers));
+    }
+    // A window can be stale during reload. Verify a missing binding against the saved library
+    // before retiring it and freeing the ordered cue queue.
+    let path = macro_library_path()?;
+    let ids = if path.exists() {
+        let raw = read_to_string_limited(&path, MAX_PERSISTED_BYTES, "the macro library")?;
+        let (library, _) = parse_macro_library_payload(&raw)?;
+        normalize_macro_library(library).macros.into_iter().map(|macro_| macro_.id).collect()
+    } else {
+        Vec::new()
+    };
+    Ok(timecode.confirm_window_cues_with_library(&answers, Some(&ids)))
 }
 
 /// Configure what this application listens for. Configuration only: it changes nothing until our ports are open.
@@ -6372,6 +6704,7 @@ fn set_inter_app_settings(
         state.runtime.close();
         osc.listener.close();
         state.ltc_input.handle().close();
+        state.aes67_ltc_input.stop();
         // And nothing is passed on either: the forwarding subscriber is part of the feature.
         state.runtime.timecode().set_position_sink(None);
     }
@@ -6691,6 +7024,9 @@ fn save_macro_library_checked(
 fn save_macro_library_and_publish(app: &tauri::AppHandle, live: &LiveSafetyState,
     library: MacroLibraryDto) -> Result<MacroLibraryDto, String> {
     let library = save_macro_library_checked(live, library)?;
+    if let Some(midi) = app.try_state::<InterAppMidiState>() {
+        midi.runtime.timecode().invalidate_recovery_macro_library();
+    }
     let _ = app.emit("macro-library-changed", ());
     Ok(library)
 }
@@ -7164,8 +7500,11 @@ fn start_wing_usb_stream(
 }
 
 #[tauri::command]
-fn stop_usb_stream() -> Result<(), String> {
-    stop_active_stream()?;
+fn stop_usb_stream(midi: tauri::State<'_, InterAppMidiState>) -> Result<(), String> {
+    let stream = stop_active_stream();
+    // This command is the operator's Disconnect, separate from a network loss.
+    let _ = midi.aes67_ltc_input.set_armed(false, None);
+    stream?;
     // "Disconnect / Stop" ends live work, and a Shoot is live work: it must not keep writing to the
     // console after the operator asked for everything to stop (master plan 2026-09-22, §3.2 item 4).
     cancel_active_test_action();
@@ -7219,13 +7558,15 @@ fn raise_every_stop() -> Result<(), String> {
 #[tauri::command]
 fn panic_stop(app: tauri::AppHandle) -> Result<(), String> {
     let console = raise_every_stop();
+    let midi = app.state::<InterAppMidiState>();
+    let _ = midi.aes67_ltc_input.set_armed(false, None);
     // MIDI gets its panic whatever the console did. If the desk is unreachable, a note left sounding in
     // another application is still sounding, and this is the path that exists to unstick things — so it does
     // not wait on a result it cannot influence. With the feature switched off the runtime is closed and this
     // returns nothing at all: the emergency path costs one branch and says nothing.
     //
     // All Sound Off and All Notes Off on all sixteen channels (see `inter_app_midi::panic_messages`).
-    for outcome in app.state::<InterAppMidiState>().runtime.panic() {
+    for outcome in midi.runtime.panic() {
         emit_action_event(&app, "aborted", &outcome, None, 0, None, None);
     }
     console?;
@@ -9648,6 +9989,19 @@ fn read_leaf_state_within(
     stream_stop: &Arc<AtomicBool>,
     action_stop: &Arc<AtomicBool>,
 ) -> Result<OscStateValue, String> {
+    read_leaf_state_matching(hub, wing_ip, address, timeout, stream_stop, action_stop, None)
+}
+
+/// Recovery requires the Maillot formatted value, raw float and integer leaf reply.
+fn read_leaf_state_matching(
+    hub: &UdpHub,
+    wing_ip: &str,
+    address: &str,
+    timeout: Duration,
+    stream_stop: &Arc<AtomicBool>,
+    action_stop: &Arc<AtomicBool>,
+    required_tags: Option<&str>,
+) -> Result<OscStateValue, String> {
     let expected_ip: IpAddr = wing_ip
         .parse()
         .map_err(|_| format!("invalid WING address: {wing_ip}"))?;
@@ -9668,8 +10022,15 @@ fn read_leaf_state_within(
         let Ok((len, source)) = hub.recv_once(&mut buffer, wait) else {
             continue;
         };
-        if source.ip() != expected_ip {
+        if source.ip() != expected_ip || (required_tags.is_some() && source.port() != DEFAULT_OSC_PORT) {
             continue;
+        }
+        if let Some(tags) = required_tags {
+            if !read_osc_string(&buffer[..len], 0).and_then(|(_, offset)| read_osc_string(&buffer[..len], offset))
+                .is_some_and(|(received, _)| received.strip_prefix(',') == Some(tags))
+            {
+                continue;
+            }
         }
         if let Some((reply_address, values)) = decode_osc_state_packet(&buffer[..len]) {
             if reply_address != address {
@@ -11907,12 +12268,13 @@ fn spawn_show_action(
             }
         }
 
-        if let Some(reply) = completion { let _ = reply.try_send(result); }
+        // Release the per-macro schedule before publishing completion to the LTC ticket.
         let next = runtime.schedule.lock().unwrap_or_else(|e| e.into_inner())
             .finish(stream_stop.load(Ordering::SeqCst), Instant::now());
         if let Some(next) = next {
             spawn_show_action(app, stream_stop, runtime, next, "queued overlap action started");
         }
+        if let Some(reply) = completion { let _ = reply.try_send(result); }
     });
 }
 
@@ -11976,6 +12338,7 @@ fn execute_configured_show_action(
         Some(ip) => UdpHub::bind_ipv4(ip, 0),
         None => UdpHub::bind(0),
     }.map_err(|error| format!("OSC UDP bind failed: {error}"))?;
+    let source_port = hub.local_addr().ok().map(|addr| addr.port());
     let mut total_bytes = 0_usize;
     let mut total_packets = 0_usize;
     let mut target = console_osc_target(&wing_ip);
@@ -11993,7 +12356,7 @@ fn execute_configured_show_action(
     for (position, step) in action.steps.iter().enumerate() {
         if action_outcome_was_deliberate(&action_stop, &stream_stop) {
             return Ok(ActionRunResultDto { status: RUN_STATUS_CANCELLED, target,
-                bytes: total_bytes, packets: total_packets, packet_hex,
+                bytes: total_bytes, packets: total_packets, source_port, packet_hex,
                 verification_mismatch_count, steps });
         }
         // What a ramp in flight has really sent. Declared per step so a previous step's packets are
@@ -12199,6 +12562,7 @@ fn execute_configured_show_action(
                     target,
                     bytes: total_bytes + ramp_progress.bytes,
                     packets: total_packets + ramp_progress.packets,
+                    source_port,
                     packet_hex: if ramp_progress.last_hex.is_empty() {
                         packet_hex
                     } else {
@@ -12223,6 +12587,7 @@ fn execute_configured_show_action(
         target,
         bytes: total_bytes,
         packets: total_packets,
+        source_port,
         packet_hex,
         verification_mismatch_count,
         steps,
@@ -14913,6 +15278,10 @@ fn main() {
             reconnect_ltc_input,
             set_ltc_input_rate,
             close_ltc_input,
+            open_aes67_ltc,
+            aes67_ltc_status,
+            arm_aes67_ltc,
+            close_aes67_ltc,
             ltc_input_state,
             ltc_input_is_running,
             request_audio_access,
@@ -25248,6 +25617,7 @@ mod timecode_storage_tests {
             spent: "skipped".to_string(),
             wall_ms: 1_700_000_000_000,
             outcome: Some(timecode::CueOutcome::Delivered),
+            execution: None,
             across_silence: Some(true),
             jumped_ms: Some(30_000),
             arrival_gap_ms: None,
@@ -25255,7 +25625,24 @@ mod timecode_storage_tests {
         persist_timecode_as_run(&path, std::slice::from_ref(&line)).expect("the record writes");
         let (back, complaint) = read_timecode_as_run(&path);
         assert!(complaint.is_none());
-        assert_eq!(back, vec![line], "what went in comes back, including WHY the skip happened");
+        assert_eq!(back, vec![line.clone()], "what went in comes back, including WHY the skip happened");
+
+        let unknown = timecode::AsRunLine {
+            seq: 13,
+            outcome: Some(timecode::CueOutcome::ExecutionUnknown),
+            ..line.clone()
+        };
+        persist_timecode_as_run(&path, &[line.clone(), unknown.clone()]).expect("the record writes");
+        let (back, complaint) = read_timecode_as_run(&path);
+        assert!(complaint.is_none());
+        assert_eq!(back, vec![line.clone(), unknown]);
+
+        // A v1 reader without the envelope extension can still read every line.
+        #[derive(Deserialize)]
+        struct OriginalEnvelope { lines: Vec<timecode::AsRunLine> }
+        let original: OriginalEnvelope = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(original.lines[0], line);
+        assert_eq!(original.lines[1].outcome, None);
 
         // 3. Damage is an empty record AND a complaint — never a panic, and never silence.
         std::fs::write(&path, "{ this is not the record").expect("a damaged file");

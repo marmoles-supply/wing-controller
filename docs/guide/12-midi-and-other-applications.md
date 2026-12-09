@@ -13,12 +13,10 @@ Everything in this chapter lives in **Properties → MIDI, Inter-app OSC**.
 
 - no virtual MIDI port exists, so other applications cannot see this one at all;
 - the OSC listener binds nothing, so no UDP port is open;
-- the audio input used for LTC is closed, and no microphone is opened;
+- the device and AES67 inputs for LTC are closed, and no microphone is opened;
 - nothing is passed on to anybody.
 
-Switching it **off stops what is running**: the MIDI ports close, the OSC listener closes, the audio input closes
-and the forwarding stops. It is a switch, not a sign — an operator who switches off a microphone expects the
-microphone to stop.
+Switching it **off stops what is running**. MIDI ports, the OSC listener and both LTC inputs close, and forwarding stops.
 
 ## The applications list
 

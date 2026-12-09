@@ -127,6 +127,7 @@ pub struct LtcDecoder {
     /// The sample rate the block is being read at. Kept because the signal's own bit timing can only be turned back
     /// into a frame rate with it — `frames = sample_rate / (80 × bit period)`.
     sample_rate: f64,
+    require_declared_numbering: bool,
     /// The last sample's polarity, and where the last transition was.
     last_positive: Option<bool>,
     last_transition: Option<f64>,
@@ -166,6 +167,7 @@ pub struct LtcDecoder {
 /// is within about 0.1 %: far below the smallest real gap between the rates this application supports, which is
 /// 24 against 25 at 4.17 %.
 const MIN_BITS_FOR_A_MEASUREMENT: u64 = 2_000;
+pub(crate) const QUIET_SAMPLE: f32 = 1e-4;
 
 impl LtcDecoder {
     pub fn new(sample_rate: f32, rate: TimecodeRate) -> Self {
@@ -174,6 +176,7 @@ impl LtcDecoder {
         Self {
             samples_per_bit,
             sample_rate,
+            require_declared_numbering: false,
             last_positive: None,
             last_transition: None,
             at: 0.0,
@@ -186,6 +189,18 @@ impl LtcDecoder {
         }
     }
 
+    /// Require the raw LTC drop-frame bit to agree with the selected numbering before returning a position.
+    pub fn strict(sample_rate: f32, rate: TimecodeRate) -> Self {
+        Self { require_declared_numbering: true, ..Self::new(sample_rate, rate) }
+    }
+
+    fn decode_position(&self, bits: &[bool], rate: TimecodeRate) -> Option<TimecodePosition> {
+        if self.require_declared_numbering && bits.get(DROP_FRAME_BIT) != Some(&rate.supports_drop_frame()) {
+            return None;
+        }
+        position_from_frame(bits, rate)
+    }
+
     /// What the signal's **own** bit timing says the frame rate is, or `None` until enough of it has been measured to
     /// mean anything.
     ///
@@ -194,7 +209,11 @@ impl LtcDecoder {
     /// pull-up/down or a device running on another clock moves it exactly as a different frame rate would — which is why
     /// nothing that reads this may say the rate was *detected*.
     pub fn measured_fps(&self) -> Option<f32> {
-        if self.bit_periods < MIN_BITS_FOR_A_MEASUREMENT {
+        self.measured_fps_after(MIN_BITS_FOR_A_MEASUREMENT)
+    }
+
+    pub(crate) fn measured_fps_after(&self, minimum_bit_periods: u64) -> Option<f32> {
+        if self.bit_periods < minimum_bit_periods {
             return None;
         }
         let mean = self.bit_periods_sum / self.bit_periods as f64;
@@ -218,12 +237,21 @@ impl LtcDecoder {
     /// every block it is handed: the buffer is cleared and filled with what **this** block completed.
     pub fn feed_into(&mut self, samples: &[f32], rate: TimecodeRate, positions: &mut Vec<TimecodePosition>) {
         positions.clear();
+        self.feed_indexed(samples, rate, |position, _| positions.push(position));
+    }
+
+    /// Also report the zero-based sample within this block that completed the sync word.
+    pub(crate) fn feed_indexed(
+        &mut self,
+        samples: &[f32],
+        rate: TimecodeRate,
+        mut emit: impl FnMut(TimecodePosition, usize),
+    ) {
         // A signal this quiet is silence, not timecode: reading transitions out of noise is how a decoder invents
         // positions. The threshold is far below any real LTC level and far above a noise floor.
-        const QUIET: f32 = 1e-4;
-        for sample in samples {
+        for (index, sample) in samples.iter().enumerate() {
             self.at += 1.0;
-            if sample.abs() < QUIET {
+            if sample.abs() < QUIET_SAMPLE {
                 continue;
             }
             let positive = *sample > 0.0;
@@ -268,7 +296,7 @@ impl LtcDecoder {
                 self.bits.push(false);
             }
             if let Some(position) = self.take_frame(rate) {
-                positions.push(position);
+                emit(position, index);
             }
         }
     }
@@ -281,7 +309,7 @@ impl LtcDecoder {
         while self.bits.len() >= BITS_PER_FRAME {
             // Only look where a frame could end, and only at whole frames from the current window.
             let window = &self.bits[..BITS_PER_FRAME];
-            match position_from_frame(window, rate) {
+            match self.decode_position(window, rate) {
                 Some(position) => {
                     self.bits.drain(..BITS_PER_FRAME);
                     self.frames += 1;

@@ -1001,6 +1001,8 @@ assert.match(ltcUi.rate29, /drop-frame/, `and the drop-frame rate says so (got $
 assert.match(ltcUi.rateTitle, /does not carry one/, `the rate picker must say why it exists (got ${JSON.stringify(ltcUi.rateTitle)})`);
 assert.match(ltcUi.verifyTitle, /no permission and no device/, `and why a file comes first (got ${JSON.stringify(ltcUi.verifyTitle)})`);
 assert.match(ltcUi.section, /LTC is timecode as an audio signal/, 'the section explains what LTC is');
+assert.match(ltcUi.section, /To follow live LTC, use an audio device or an AES67 stream/,
+  'the introduction names both live LTC inputs');
 assert.match(ltcUi.result, /No file verified yet/, `and nothing is claimed before a file is read (got ${JSON.stringify(ltcUi.result)})`);
 // The file is **checked, not played**. The page promised "LTC from a file" while the application only ever read one
 // and reported what it held: a promise to remove, and this is the contract that keeps it removed.
@@ -1122,6 +1124,7 @@ await call('Page.addScriptToEvaluateOnNewDocument', {
       const normalizeCues = ${cueNormalize.toString()};
       let cues = ${JSON.stringify(CUE_LIST)};
       let sort = 'smpte';
+      window.__PENDING_CUES = [];
       window.__TAURI__ = {
         core: { invoke: async (cmd, args) => {
           window.__INVOKES.push({ cmd, args });
@@ -1138,13 +1141,21 @@ await call('Page.addScriptToEvaluateOnNewDocument', {
               // Macro 0 has no trigger of its own and one runnable step. A timecode cue addresses a macro
               // by its index in the library and never consults the trigger, so this is the case that proves
               // "only a cue fires it" still means *the cue fires it*.
-              { name: 'Cue only', enabled: true, triggerCategory: '', triggerIds: '', triggerParameter: '',
+              { id: 'mk-1', name: 'Cue only', enabled: true, triggerCategory: '', triggerIds: '', triggerParameter: '',
                 actionSteps: [{ enabled: true, actionMode: 'set', actionAddress: '/ch/1/mute', actionArgKind: 'int',
                   actionValue: '1', targetCategory: 'ch', targetIds: '1', targetParameter: 'mute' }] },
-              { name: 'Macro B', steps: [] },
+              { id: 'mk-2', name: 'Macro B', steps: [] },
             ], selectedIndex: 0 };
             case 'inter_app_midi_ports': return [];
-            case 'timecode_pending_cues': return [];
+            case 'get_stream_state': return { state: 'live', sessionActive: true, sessionId: 1 };
+            case 'timecode_pending_cues': return [...window.__PENDING_CUES];
+            case 'fire_macro':
+              window.__PENDING_CUES = window.__PENDING_CUES.filter((delivery) => delivery.seq !== args.cueReceipt?.seq);
+              return { status: 'completed', steps: [{ status: 'completed' }] };
+            case 'confirm_timecode_cues':
+              window.__PENDING_CUES = window.__PENDING_CUES.filter((delivery) =>
+                !(args?.confirmations || []).some((confirmation) => confirmation.seq === delivery.seq));
+              return 1;
             default: return {};
           }
         } },
@@ -1245,8 +1256,15 @@ assert.equal(
 // (a mark for a cue the engine no longer lists as spent is a lie) would wipe the mark on the next poll.
 await evaluate(`window.__STATE_OVERRIDE = { state: 'running', position: '01:00:15:00', rate: '25', drop_frame: false,
   pieces: 9, positions: 2, source: 'MTC', cues: 4, next_cue_id: null, spent_ids: ['cue-1', 'cue-3'], armed_at: '01:00:05:00' }`);
-await evaluate(`window.__HANDLERS?.['timecode-cue']({ payload: { seq: 1, event: { kind: 'fired', id: 'cue-1', at: '01:00:10:01', macro_index: 0 } } })`);
-await evaluate(`window.__HANDLERS?.['timecode-cue']({ payload: { seq: 2, event: { kind: 'skipped', id: 'cue-3', at: '01:00:30:00', jumped_ms: 30000, arrival_gap_ms: 40, across_silence: false } } })`);
+await evaluate(`(async () => {
+  const deliveries = [
+    { seq: 1, event: { kind: 'fired', id: 'cue-1', at: '01:00:10:01', macro_index: 0 } },
+    { seq: 2, event: { kind: 'skipped', id: 'cue-3', at: '01:00:30:00',
+      jumped_ms: 30000, arrival_gap_ms: 40, across_silence: false } },
+  ];
+  window.__PENDING_CUES.push(...deliveries);
+  for (const payload of deliveries) await window.__HANDLERS?.['timecode-cue']({ payload });
+})()`);
 await sleep(400);
 const markedUi = await evaluate(`(() => {
   const row = (id) => document.querySelector('#timecode-cue-list .cue-row[data-cue-id="' + id + '"]');

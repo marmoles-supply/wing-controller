@@ -1,9 +1,9 @@
 {
   "summary": {
-    "sourceRevision": "ba98ac10c4d2f3e48399b4f2d7fad06cb5e2cff3",
-    "files": 715,
-    "bytes": 25170178,
-    "excludedTrackedPaths": 1114,
+    "sourceRevision": "c0ef8a3bee2869c6f331ec1402d7de3808d36ba9",
+    "files": 719,
+    "bytes": 25361722,
+    "excludedTrackedPaths": 1115,
     "potentialSecrets": 0,
     "reviewFindings": 285,
     "transformations": 6,
@@ -774,175 +774,175 @@
     },
     {
       "file": "desktop/src-tauri/src/main.rs",
-      "line": 13220,
+      "line": 13585,
       "kind": "lan-address",
       "severity": "review"
     },
     {
       "file": "desktop/src-tauri/src/main.rs",
-      "line": 15388,
+      "line": 15757,
       "kind": "lan-address",
       "severity": "review"
     },
     {
       "file": "desktop/src-tauri/src/main.rs",
-      "line": 15389,
+      "line": 15758,
       "kind": "lan-address",
       "severity": "review"
     },
     {
       "file": "desktop/src-tauri/src/main.rs",
-      "line": 15392,
+      "line": 15761,
       "kind": "lan-address",
       "severity": "review"
     },
     {
       "file": "desktop/src-tauri/src/main.rs",
-      "line": 15393,
+      "line": 15762,
       "kind": "lan-address",
       "severity": "review"
     },
     {
       "file": "desktop/src-tauri/src/main.rs",
-      "line": 15419,
+      "line": 15788,
       "kind": "lan-address",
       "severity": "review"
     },
     {
       "file": "desktop/src-tauri/src/main.rs",
-      "line": 15422,
+      "line": 15791,
       "kind": "lan-address",
       "severity": "review"
     },
     {
       "file": "desktop/src-tauri/src/main.rs",
-      "line": 15424,
+      "line": 15793,
       "kind": "lan-address",
       "severity": "review"
     },
     {
       "file": "desktop/src-tauri/src/main.rs",
-      "line": 16404,
+      "line": 16773,
       "kind": "lan-address",
       "severity": "review"
     },
     {
       "file": "desktop/src-tauri/src/main.rs",
-      "line": 16748,
+      "line": 17117,
       "kind": "lan-address",
       "severity": "review"
     },
     {
       "file": "desktop/src-tauri/src/main.rs",
-      "line": 21230,
+      "line": 21599,
       "kind": "lan-address",
       "severity": "review"
     },
     {
       "file": "desktop/src-tauri/src/main.rs",
-      "line": 21235,
+      "line": 21604,
       "kind": "lan-address",
       "severity": "review"
     },
     {
       "file": "desktop/src-tauri/src/main.rs",
-      "line": 21236,
+      "line": 21605,
       "kind": "lan-address",
       "severity": "review"
     },
     {
       "file": "desktop/src-tauri/src/main.rs",
-      "line": 21239,
+      "line": 21608,
       "kind": "lan-address",
       "severity": "review"
     },
     {
       "file": "desktop/src-tauri/src/main.rs",
-      "line": 21253,
+      "line": 21622,
       "kind": "lan-address",
       "severity": "review"
     },
     {
       "file": "desktop/src-tauri/src/main.rs",
-      "line": 22366,
+      "line": 22735,
       "kind": "lan-address",
       "severity": "review"
     },
     {
       "file": "desktop/src-tauri/src/main.rs",
-      "line": 23239,
+      "line": 23608,
       "kind": "lan-address",
       "severity": "review"
     },
     {
       "file": "desktop/src-tauri/src/main.rs",
-      "line": 23458,
+      "line": 23827,
       "kind": "lan-address",
       "severity": "review"
     },
     {
       "file": "desktop/src-tauri/src/main.rs",
-      "line": 23462,
+      "line": 23831,
       "kind": "lan-address",
       "severity": "review"
     },
     {
       "file": "desktop/src-tauri/src/main.rs",
-      "line": 23494,
+      "line": 23863,
       "kind": "lan-address",
       "severity": "review"
     },
     {
       "file": "desktop/src-tauri/src/main.rs",
-      "line": 23530,
+      "line": 23899,
       "kind": "lan-address",
       "severity": "review"
     },
     {
       "file": "desktop/src-tauri/src/main.rs",
-      "line": 23644,
+      "line": 24013,
       "kind": "lan-address",
       "severity": "review"
     },
     {
       "file": "desktop/src-tauri/src/main.rs",
-      "line": 25094,
+      "line": 25463,
       "kind": "lan-address",
       "severity": "review"
     },
     {
       "file": "desktop/src-tauri/src/main.rs",
-      "line": 25095,
+      "line": 25464,
       "kind": "lan-address",
       "severity": "review"
     },
     {
       "file": "desktop/src-tauri/src/main.rs",
-      "line": 25096,
+      "line": 25465,
       "kind": "lan-address",
       "severity": "review"
     },
     {
       "file": "desktop/src-tauri/src/main.rs",
-      "line": 25098,
+      "line": 25467,
       "kind": "lan-address",
       "severity": "review"
     },
     {
       "file": "desktop/src-tauri/src/main.rs",
-      "line": 25104,
+      "line": 25473,
       "kind": "lan-address",
       "severity": "review"
     },
     {
       "file": "desktop/src-tauri/src/main.rs",
-      "line": 25104,
+      "line": 25473,
       "kind": "lan-address",
       "severity": "review"
     },
     {
       "file": "desktop/src-tauri/src/main.rs",
-      "line": 25111,
+      "line": 25480,
       "kind": "lan-address",
       "severity": "review"
     },
@@ -1006,79 +1006,79 @@
     },
     {
       "file": "desktop/ui/index.html",
-      "line": 9995,
+      "line": 10026,
       "kind": "lan-address",
       "severity": "review"
     },
     {
       "file": "desktop/ui/index.html",
-      "line": 12099,
+      "line": 12130,
       "kind": "lan-address",
       "severity": "review"
     },
     {
       "file": "desktop/ui/index.html",
-      "line": 15444,
+      "line": 15475,
       "kind": "lan-address",
       "severity": "review"
     },
     {
       "file": "desktop/ui/index.html",
-      "line": 16567,
+      "line": 16598,
       "kind": "lan-address",
       "severity": "review"
     },
     {
       "file": "desktop/ui/index.html",
-      "line": 16797,
+      "line": 16828,
       "kind": "lan-address",
       "severity": "review"
     },
     {
       "file": "desktop/ui/index.html",
-      "line": 17412,
+      "line": 17443,
       "kind": "lan-address",
       "severity": "review"
     },
     {
       "file": "desktop/ui/index.html",
-      "line": 17832,
+      "line": 17863,
       "kind": "lan-address",
       "severity": "review"
     },
     {
       "file": "desktop/ui/index.html",
-      "line": 19280,
+      "line": 19311,
       "kind": "lan-address",
       "severity": "review"
     },
     {
       "file": "desktop/ui/index.html",
-      "line": 21320,
+      "line": 21367,
       "kind": "lan-address",
       "severity": "review"
     },
     {
       "file": "desktop/ui/index.html",
-      "line": 23379,
+      "line": 23438,
       "kind": "lan-address",
       "severity": "review"
     },
     {
       "file": "desktop/ui/index.html",
-      "line": 25314,
+      "line": 25373,
       "kind": "lan-address",
       "severity": "review"
     },
     {
       "file": "desktop/ui/index.html",
-      "line": 30069,
+      "line": 30255,
       "kind": "lan-address",
       "severity": "review"
     },
     {
       "file": "desktop/ui/index.html",
-      "line": 31972,
+      "line": 32158,
       "kind": "lan-address",
       "severity": "review"
     },
@@ -1365,19 +1365,13 @@
     },
     {
       "file": "scripts/verify-install.sh",
-      "line": 187,
+      "line": 194,
       "kind": "home-path",
       "severity": "review"
     },
     {
       "file": "scripts/verify-install.sh",
-      "line": 349,
-      "kind": "home-path",
-      "severity": "review"
-    },
-    {
-      "file": "scripts/verify-install.sh",
-      "line": 352,
+      "line": 356,
       "kind": "home-path",
       "severity": "review"
     },
@@ -1389,31 +1383,37 @@
     },
     {
       "file": "scripts/verify-install.sh",
-      "line": 361,
+      "line": 366,
       "kind": "home-path",
       "severity": "review"
     },
     {
       "file": "scripts/verify-install.sh",
-      "line": 367,
+      "line": 368,
       "kind": "home-path",
       "severity": "review"
     },
     {
       "file": "scripts/verify-install.sh",
-      "line": 382,
-      "kind": "home-path",
-      "severity": "review"
-    },
-    {
-      "file": "scripts/verify-install.sh",
-      "line": 386,
+      "line": 374,
       "kind": "home-path",
       "severity": "review"
     },
     {
       "file": "scripts/verify-install.sh",
       "line": 389,
+      "kind": "home-path",
+      "severity": "review"
+    },
+    {
+      "file": "scripts/verify-install.sh",
+      "line": 393,
+      "kind": "home-path",
+      "severity": "review"
+    },
+    {
+      "file": "scripts/verify-install.sh",
+      "line": 396,
       "kind": "home-path",
       "severity": "review"
     },

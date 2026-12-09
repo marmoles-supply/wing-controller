@@ -1,6 +1,6 @@
 [package]
 name = "wing-controller-desktop"
-version = "0.3.2"
+version = "0.3.3"
 edition = "2021"
 publish = false
 license-file = "../../LICENSE"
@@ -68,3 +68,6 @@ base64 = "0.22"
 wing-core = { path = "../../crates/wing-core" }
 wing-runtime = { path = "../../crates/wing-runtime" }
 wing-transport = { path = "../../crates/wing-transport" }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+socket2 = { version = "0.6", features = ["all"] }

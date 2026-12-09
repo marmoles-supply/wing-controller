@@ -45,6 +45,50 @@ impl UdpHub {
         self.socket.local_addr()
     }
 
+    /// Ask the kernel for the adapter's carrier state, without sending traffic.
+    #[cfg(target_os = "macos")]
+    pub fn carrier_active(&self, interface: &str) -> Option<bool> {
+        use std::os::fd::AsRawFd;
+
+        // Darwin net/if.h packs ifmediareq to 4 bytes, including its last pointer.
+        #[repr(C, packed(4))]
+        struct IfMediaRequest {
+            name: [u8; libc::IFNAMSIZ],
+            current: libc::c_int,
+            mask: libc::c_int,
+            status: libc::c_int,
+            active: libc::c_int,
+            count: libc::c_int,
+            media: *mut libc::c_int,
+        }
+        // sys/sockio.h: SIOCGIFMEDIA = _IOWR('i', 56, struct ifmediareq).
+        const GET_MEDIA: libc::c_ulong =
+            0xc000_0000 | ((std::mem::size_of::<IfMediaRequest>() as libc::c_ulong) << 16)
+                | ((b'i' as libc::c_ulong) << 8) | 56;
+        const VALID: libc::c_int = 1;
+        const ACTIVE: libc::c_int = 2;
+
+        let name_bytes = interface.as_bytes();
+        if name_bytes.len() >= libc::IFNAMSIZ || name_bytes.contains(&0) {
+            return None;
+        }
+        let mut name = [0; libc::IFNAMSIZ];
+        name[..name_bytes.len()].copy_from_slice(name_bytes);
+        let mut request = IfMediaRequest {
+            name, current: 0, mask: 0, status: 0, active: 0, count: 0,
+            media: std::ptr::null_mut(),
+        };
+        // SAFETY: the live UDP descriptor accepts this read-only ioctl and the
+        // request lives until it returns. A null media list asks only for status.
+        let result = unsafe { libc::ioctl(self.socket.as_raw_fd(), GET_MEDIA, &mut request) };
+        (result == 0 && request.status & VALID != 0).then_some(request.status & ACTIVE != 0)
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    pub fn carrier_active(&self, _interface: &str) -> Option<bool> {
+        None
+    }
+
     pub fn send_to(&self, bytes: &[u8], address: impl ToSocketAddrs) -> io::Result<usize> {
         self.socket.send_to(bytes, address)
     }

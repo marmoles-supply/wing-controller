@@ -786,6 +786,8 @@ pub enum CueOutcome {
     Superseded,
     /// Execution completed but at least one console write was not confirmed.
     Unconfirmed,
+    /// An admitted execution lost its result. It may have written to the console.
+    ExecutionUnknown,
 }
 
 /// How many as-run lines are kept.
@@ -835,6 +837,16 @@ fn event_id(event: &CueEvent) -> &str {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CueExecution {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub macro_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_port: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reported_packets: Option<usize>,
+}
+
 /// One line of the as-run record: what the engine did with one cue, and what the window then said about it.
 ///
 /// It is the answer to a question the counters cannot answer — *"which cue fired at 21:14:07, and where was the
@@ -852,10 +864,13 @@ pub struct AsRunLine {
     pub spent: String,
     /// Wall-clock milliseconds since the epoch: when the engine decided, not when a window happened to read it.
     pub wall_ms: u64,
-    /// What the window did with the order. **`None` means "not confirmed yet"** — the engine decided and nobody has
-    /// said what happened, which is a different sentence from `nothing` and must not be written as one.
+    /// How the order was settled. **`None` means "not confirmed yet"**. A cue without a macro
+    /// is settled explicitly as `nothing`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub outcome: Option<CueOutcome>,
+    /// Present after the macro was submitted. A missing result leaves the packet count unknown.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub execution: Option<CueExecution>,
     /// The two facts a skip carries, so the record explains itself without the window's wording: a line that said
     /// only `skipped` would put a dropout and a deliberate seek back to looking the same on paper.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -930,6 +945,7 @@ impl AsRunRecord {
             spent: spent.to_string(),
             wall_ms,
             outcome: None,
+            execution: None,
             across_silence,
             jumped_ms,
             arrival_gap_ms,
@@ -950,8 +966,13 @@ impl AsRunRecord {
     /// the bound simply finds nothing — which is a lost detail on a record old enough to have been evicted, and not
     /// an error to shout about.
     pub fn settle(&mut self, seq: u64, outcome: CueOutcome) {
+        self.settle_with_execution(seq, outcome, None);
+    }
+
+    fn settle_with_execution(&mut self, seq: u64, outcome: CueOutcome, execution: Option<CueExecution>) {
         if let Some(line) = self.lines.iter_mut().find(|line| line.seq == seq) {
             line.outcome = Some(outcome);
+            line.execution = execution;
             // A settled line is a change to what is on disk, so the flush is due again — otherwise a confirmation
             // arriving after a flush would sit in memory until the NEXT cue happened to make the record dirty.
             if self.unsaved == 0 {
@@ -1007,6 +1028,26 @@ pub struct StampedCueEvent {
 /// far larger than any real crossing and far smaller than "grow without bound on a window that stopped answering".
 pub const CUE_PENDING_CAPACITY: usize = 512;
 
+/// A timed crossing may wait behind a running macro for two seconds. Beyond that it is
+/// obsolete for a live show. Manual Go has no wall-clock deadline.
+const CUE_DISPATCH_MAX_LATENESS: std::time::Duration = std::time::Duration::from_secs(2);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CueOrigin { Go, Clock, Aes67 }
+
+#[derive(Debug)]
+struct RecentAes67Cue {
+    id: String,
+    seq: u64,
+    crossed: std::time::Instant,
+    outcome: CueOutcome,
+}
+
+pub(crate) struct RecoveryCue {
+    pub(crate) cue: TimecodeCue,
+    pub(crate) needs_repair: bool,
+}
+
 /// The record of what the engine fired and what the window has confirmed — the part that must not be lost.
 ///
 /// The engine marks a cue spent the moment it is crossed, and it has to: the show is moving and the cue must not
@@ -1018,6 +1059,11 @@ pub const CUE_PENDING_CAPACITY: usize = 512;
 pub struct CueDeliveries {
     next_seq: u64,
     pending: Vec<StampedCueEvent>,
+    claimed: Option<u64>,
+    recovery_cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    recent_aes67: std::collections::VecDeque<RecentAes67Cue>,
+    recent_aes67_baseline_seq: u64,
+    timed_orders: std::collections::HashMap<u64, (CueOrigin, std::time::Instant)>,
     /// Orders the engine produced (the events that carry a macro).
     orders: u64,
     /// Orders the window confirmed it carried out.
@@ -1031,6 +1077,7 @@ pub struct CueDeliveries {
     cancelled: u64,
     dropped: u64,
     unconfirmed_writes: u64,
+    execution_unknown: u64,
     /// Hand-overs a full channel refused: the events were retried from `pending`, never dropped.
     deferred: u64,
     /// Events this ledger itself had to refuse because it was full. The only true loss, and it is always counted.
@@ -1038,11 +1085,18 @@ pub struct CueDeliveries {
 }
 
 impl CueDeliveries {
+    fn begin_aes67_history(&mut self) {
+        self.recent_aes67.clear();
+        // An action can settle after a new Arm. Keep its as-run result but leave
+        // it out of recovery on the new baseline.
+        self.recent_aes67_baseline_seq = self.next_seq;
+    }
+
     /// Record an event the engine produced, and return the stamped event it will be settled by.
     ///
     /// `Err(())` means the ledger is full. That is a real loss and the caller must count it as one rather than
     /// growing this list without bound on a window that never confirms.
-    fn record(&mut self, event: CueEvent) -> Result<StampedCueEvent, ()> {
+    fn record(&mut self, event: CueEvent, origin: CueOrigin, now: std::time::Instant) -> Result<StampedCueEvent, ()> {
         if self.pending.len() >= CUE_PENDING_CAPACITY {
             self.lost += 1;
             return Err(());
@@ -1051,6 +1105,7 @@ impl CueDeliveries {
         self.next_seq = next;
         if matches!(event, CueEvent::Fired { .. }) {
             self.orders += 1;
+            if origin != CueOrigin::Go { self.timed_orders.insert(next, (origin, now)); }
         }
         let stamped = StampedCueEvent { seq: self.next_seq, event };
         self.pending.push(stamped.clone());
@@ -1070,6 +1125,13 @@ impl CueDeliveries {
             return false;
         };
         let entry = self.pending.remove(index);
+        let dispatch = self.timed_orders.remove(&seq);
+        if let (Some((CueOrigin::Aes67, crossed)), CueEvent::Fired { id, .. }) = (dispatch, &entry.event) {
+            if seq > self.recent_aes67_baseline_seq {
+                if self.recent_aes67.len() >= CUE_PENDING_CAPACITY { self.recent_aes67.pop_front(); }
+                self.recent_aes67.push_back(RecentAes67Cue { id: id.clone(), seq, crossed, outcome });
+            }
+        }
         // Only a cue that carried a macro is an **order**: a skipped or re-armed notice is shown and settled, but it
         // is not a macro that ran and counting it as one would inflate the line an operator reads.
         if matches!(entry.event, CueEvent::Fired { .. }) {
@@ -1081,6 +1143,7 @@ impl CueDeliveries {
                 CueOutcome::Cancelled => self.cancelled += 1,
                 CueOutcome::Dropped | CueOutcome::Superseded => self.dropped += 1,
                 CueOutcome::Unconfirmed => self.unconfirmed_writes += 1,
+                CueOutcome::ExecutionUnknown => self.execution_unknown += 1,
             }
         }
         true
@@ -1092,6 +1155,47 @@ impl CueDeliveries {
             .iter()
             .filter(|entry| matches!(entry.event, CueEvent::Fired { .. }))
             .count() as u64
+    }
+}
+
+pub(crate) enum CueDispatchAdmission<'a> {
+    Admitted(CueDispatch<'a>),
+    Waiting,
+    Settled,
+}
+
+/// Owns the sole execution attempt for one receipt, even if its WebView goes away.
+pub(crate) struct CueDispatch<'a> {
+    pub(crate) stable_macro_id: bool,
+    state: &'a TimecodeState,
+    seq: u64,
+    outcome: CueOutcome,
+    execution: Option<CueExecution>,
+}
+
+impl CueDispatch<'_> {
+    pub(crate) fn submitted(&mut self, macro_id: &str) {
+        // A lost result after submission cannot tell us whether any write reached the desk.
+        self.outcome = CueOutcome::ExecutionUnknown;
+        self.execution = Some(CueExecution { macro_id: Some(macro_id.to_string()), source_port: None,
+            reported_packets: None });
+    }
+
+    pub(crate) fn report(&mut self, source_port: Option<u16>, packets: usize) {
+        if let Some(execution) = &mut self.execution {
+            execution.source_port = source_port;
+            execution.reported_packets = Some(packets);
+        }
+    }
+
+    pub(crate) fn finish(mut self, outcome: CueOutcome) {
+        self.outcome = outcome;
+    }
+}
+
+impl Drop for CueDispatch<'_> {
+    fn drop(&mut self) {
+        self.state.finish_cue_dispatch(self.seq, self.outcome, self.execution.take());
     }
 }
 
@@ -1474,6 +1578,12 @@ impl CueList {
     /// its first position must arm the engine rather than fire a burst.
     pub fn reset(&mut self) {
         self.spent.clear();
+        self.sequential_visited.clear();
+        self.break_continuity();
+    }
+
+    /// Require a fresh crossing anchor and a new sequential Go, keeping this show's delivery history.
+    fn break_continuity(&mut self) {
         self.last_position = None;
         // The arm point belongs to the run that was just ended, not to the run about to start: a window opened
         // after the change must not be told the list is armed where the **previous** source left it.
@@ -1481,7 +1591,6 @@ impl CueList {
         // A sequence belongs to the run that was just ended too: a new source must not continue a sequence the
         // operator started on the previous one, and the Go is one press.
         self.sequential_started = false;
-        self.sequential_visited.clear();
         self.sequential_wait_ms = None;
         self.sequential_due = None;
     }
@@ -1842,11 +1951,28 @@ pub struct PositionUpdate {
     pub source_epoch: u64,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum LtcSource {
+    Audio(u64),
+    Aes67(u64),
+}
+
+#[derive(Debug)]
+struct FollowedAes67Frame {
+    generation: u64,
+    cue_revision: u64,
+    position: TimecodePosition,
+}
+
 #[derive(Debug, Default)]
 struct SourceIngress {
-    ltc: Option<u64>,
+    ltc: Option<LtcSource>,
     midi: Option<u64>,
-    master: Option<(bool, u64)>, // true = LTC; false = MTC
+    mtc_master: Option<u64>,
+    preserve_cues_on_handoff: bool,
+    cue_revision: u64,
+    recovery_macro_revision: u64,
+    aes67_last_followed: Option<FollowedAes67Frame>,
 }
 
 #[derive(Debug)]
@@ -2003,6 +2129,7 @@ pub struct TimecodeSnapshot {
     pub cues_cancelled: u64,
     pub cues_dropped: u64,
     pub cues_unconfirmed_writes: u64,
+    pub cues_execution_unknown: u64,
     /// Fired cues the window has not confirmed yet. Non-zero means orders the show is waiting on.
     pub fired_unconfirmed: u64,
     /// Hand-overs the full channel refused and the ledger retried. Counted so "the window is behind" is visible.
@@ -2048,32 +2175,93 @@ impl TimecodeState {
     pub fn set_forwarding_error(&self, error: Option<String>) {
         if let Ok(mut stored) = self.forwarding_error.lock() { *stored = error; }
     }
-    fn source_changed(&self, name: &str) {
+    fn reset_clock(&self, preserve_cues: bool) {
         self.source_epoch.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        if let Ok(mut source) = self.source.lock() { *source = name.to_string(); }
         if let Ok(mut position) = self.position.lock() { *position = None; }
         if let Ok(mut at) = self.last_update.lock() { *at = None; }
         if let Ok(mut assembler) = self.assembler.lock() { *assembler = MtcAssembler::new(); }
-        self.reset_cues();
+        if let Ok(mut cues) = self.cues.lock() {
+            if preserve_cues {
+                cues.break_continuity();
+            } else {
+                cues.reset();
+            }
+        }
     }
-    pub fn activate_ltc(&self, generation: u64) {
+
+    fn source_changed(&self, name: &str, gate: &mut SourceIngress) {
+        if let Ok(mut source) = self.source.lock() { *source = name.to_string(); }
+        self.reset_clock(std::mem::take(&mut gate.preserve_cues_on_handoff));
+    }
+
+    pub fn activate_ltc(&self, generation: u64) -> Result<(), String> {
         let mut gate = self.ingress.lock().unwrap_or_else(|e| e.into_inner());
-        gate.ltc = Some(generation); gate.master = Some((true, generation));
-        self.source_changed("LTC");
+        if matches!(gate.ltc, Some(LtcSource::Aes67(_))) {
+            return Err("Stop the AES67 LTC receiver before opening an audio input.".into());
+        }
+        gate.ltc = Some(LtcSource::Audio(generation));
+        gate.mtc_master = None;
+        self.source_changed("LTC", &mut gate);
+        Ok(())
     }
+
     pub fn retire_ltc(&self, generation: u64) {
         let mut gate = self.ingress.lock().unwrap_or_else(|e| e.into_inner());
-        if gate.ltc == Some(generation) {
-            gate.ltc = None; gate.master = None;
+        if gate.ltc == Some(LtcSource::Audio(generation)) {
+            gate.ltc = None;
             self.source_epoch.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             if let Ok(mut at) = self.last_update.lock() { *at = None; }
         }
     }
+
+    pub fn activate_aes67_ltc(&self, generation: u64) -> Result<(), String> {
+        let mut gate = self.ingress.lock().unwrap_or_else(|e| e.into_inner());
+        if gate.ltc.is_some() {
+            return Err("Stop the current LTC input before opening AES67.".into());
+        }
+        gate.ltc = Some(LtcSource::Aes67(generation));
+        self.cancel_state_recovery();
+        gate.mtc_master = None;
+        gate.preserve_cues_on_handoff = true;
+        self.source_changed("LTC · AES67", &mut gate);
+        Ok(())
+    }
+
+    pub(crate) fn lose_aes67_ltc(&self, generation: u64) -> Option<(u64, u64)> {
+        let gate = self.ingress.lock().unwrap_or_else(|e| e.into_inner());
+        if gate.ltc == Some(LtcSource::Aes67(generation)) {
+            self.cancel_pending_aes67_orders();
+            self.reset_clock(true);
+            return Some((gate.cue_revision, gate.recovery_macro_revision));
+        }
+        None
+    }
+
+    pub(crate) fn aes67_recovery_revisions(&self, generation: u64) -> Option<(u64, u64)> {
+        let gate = self.ingress.lock().ok()?;
+        Self::recovery_revisions(&gate, generation)
+    }
+
+    fn recovery_revisions(gate: &SourceIngress, generation: u64) -> Option<(u64, u64)> {
+        (gate.ltc == Some(LtcSource::Aes67(generation)))
+            .then_some((gate.cue_revision, gate.recovery_macro_revision))
+    }
+
+    pub fn retire_aes67_ltc(&self, generation: u64) {
+        let mut gate = self.ingress.lock().unwrap_or_else(|e| e.into_inner());
+        if gate.ltc == Some(LtcSource::Aes67(generation)) {
+            gate.ltc = None;
+            gate.preserve_cues_on_handoff = true;
+            self.cancel_pending_aes67_orders();
+            self.reset_clock(true);
+        }
+    }
+
     pub fn activate_midi_input(&self, generation: u64) {
         let mut gate = self.ingress.lock().unwrap_or_else(|e| e.into_inner());
         gate.midi = Some(generation);
         if gate.ltc.is_none() {
-            gate.master = None;
+            gate.mtc_master = None;
             if let Ok(mut assembler) = self.assembler.lock() { *assembler = MtcAssembler::new(); }
         }
     }
@@ -2081,17 +2269,200 @@ impl TimecodeState {
         let mut gate = self.ingress.lock().unwrap_or_else(|e| e.into_inner());
         if gate.midi == Some(generation) {
             gate.midi = None;
-            if gate.ltc.is_none() { self.source_epoch.fetch_add(1, std::sync::atomic::Ordering::SeqCst); }
             if gate.ltc.is_none() {
-                gate.master = None;
+                gate.mtc_master = None;
+                self.source_epoch.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 if let Ok(mut at) = self.last_update.lock() { *at = None; }
             }
         }
     }
-    pub fn accept_ltc(&self, generation: u64, position: TimecodePosition, now: std::time::Instant) -> Option<TimecodePosition> {
+
+    fn accept_ltc_source(&self, source: LtcSource, position: TimecodePosition, now: std::time::Instant) -> Option<TimecodePosition> {
         let gate = self.ingress.lock().ok()?;
-        if gate.ltc != Some(generation) { return None; }
-        self.push_position_inner(position, now)
+        if gate.ltc != Some(source) { return None; }
+        self.push_position_inner(position, now, false)
+    }
+
+    pub fn accept_ltc(&self, generation: u64, position: TimecodePosition, now: std::time::Instant) -> Option<TimecodePosition> {
+        self.accept_ltc_source(LtcSource::Audio(generation), position, now)
+    }
+
+    pub fn accept_aes67_ltc(&self, generation: u64, position: TimecodePosition, now: std::time::Instant) -> Option<TimecodePosition> {
+        let mut gate = self.ingress.lock().ok()?;
+        if gate.ltc != Some(LtcSource::Aes67(generation)) { return None; }
+        self.follow_aes67_position(&mut gate, generation, position, now)
+    }
+
+    fn follow_aes67_position(
+        &self,
+        gate: &mut SourceIngress,
+        generation: u64,
+        position: TimecodePosition,
+        now: std::time::Instant,
+    ) -> Option<TimecodePosition> {
+        let followed = self.push_position_inner(position, now, true)?;
+        gate.aes67_last_followed = Some(FollowedAes67Frame { generation, cue_revision: gate.cue_revision, position });
+        Some(followed)
+    }
+
+    pub(crate) fn arm_aes67_ltc(
+        &self,
+        generation: u64,
+        same_sender: bool,
+        position: TimecodePosition,
+        now: std::time::Instant,
+    ) -> Option<TimecodePosition> {
+        let mut gate = self.ingress.lock().ok()?;
+        if gate.ltc != Some(LtcSource::Aes67(generation)) { return None; }
+        // A smaller label more than half a day away could have advanced through midnight.
+        if same_sender && gate.aes67_last_followed.as_ref().is_some_and(|before| {
+            let retreat = before.position.to_frames() - position.to_frames();
+            let half_day = TimecodePosition::frames_in_a_day(position.rate, position.drop_frame) / 2;
+            before.generation == generation && before.cue_revision == gate.cue_revision
+                && before.position.rate == position.rate && before.position.drop_frame == position.drop_frame
+                && retreat > 0 && retreat < half_day
+        }) {
+            let offset_position = self.position_with_offset(position);
+            let count = self.cues.lock().ok().filter(|cues| cues.drive == CueDrive::Timecode)
+                .map_or(0, |mut cues| cues.rearm(
+                    offset_position.to_frames(), (offset_position.rate, offset_position.drop_frame),
+                ));
+            if count > 0 {
+                self.announce(vec![CueEvent::Rearmed { count, position: offset_position.describe() }]);
+            }
+        }
+        self.deliveries.lock().ok()?.begin_aes67_history();
+        self.follow_aes67_position(&mut gate, generation, position, now)
+    }
+
+    pub(crate) fn aes67_recovery_cues(
+        &self,
+        generation: u64,
+        revision: u64,
+        before: TimecodePosition,
+        already_examined: i64,
+        advance: i64,
+        failure_anchor: Option<std::time::Instant>,
+    ) -> Result<Option<Vec<RecoveryCue>>, &'static str> {
+        let gate = self.ingress.lock().map_err(|_| "The timecode clock is unavailable.")?;
+        if gate.ltc != Some(LtcSource::Aes67(generation)) || gate.cue_revision != revision {
+            return Err("The timecode source or cue settings changed during recovery.");
+        }
+        let before = self.position_with_offset(before);
+        if already_examined < 0 || advance < already_examined {
+            return Err("The cue clock moved backwards during recovery.");
+        }
+        let cues = self.cues.lock().map_err(|_| "The cue list is unavailable.")?;
+        if cues.drive != CueDrive::Timecode || cues.rehearsing {
+            return Err("Automatic state recovery requires an armed timecode cue list.");
+        }
+        let deliveries = self.deliveries.lock().map_err(|_| "The cue dispatcher is unavailable.")?;
+        if deliveries.claimed.is_some() { return Ok(None); }
+        let format = (before.rate, before.drop_frame);
+        let day = TimecodePosition::frames_in_a_day(format.0, format.1);
+        // Keep the original day origin when checking for another crossing
+        // during the OSC transaction. A wrapped ticket position loses that day.
+        let to = before.to_frames().checked_add(advance).ok_or("The recovered timecode span is out of range.")?;
+        let from = before.to_frames() + already_examined;
+        let preceding = |at: i64| from - (from - at).rem_euclid(day);
+        let latest_attempt = |id: &str| failure_anchor.and_then(|anchor| deliveries.recent_aes67.iter()
+            .filter(|row| row.id == id && anchor.checked_duration_since(row.crossed)
+                .is_some_and(|age| age <= std::time::Duration::from_secs(40)))
+            .max_by_key(|row| row.seq));
+        let recent_lower = from - format.0.frames_per_second() as i64 * 10;
+        let repair_preceding = |cue: &TimecodeCue| latest_attempt(&cue.id).is_some_and(|row| {
+            matches!(row.outcome, CueOutcome::Failed | CueOutcome::Cancelled | CueOutcome::Unconfirmed | CueOutcome::ExecutionUnknown)
+        });
+        // The watchdog may take several seconds to announce a broken OSC link. Recover
+        // uncertain receipts from this live generation, while later settled writes supersede
+        // stale intentions. This ledger never imports persisted as-run history.
+        let lower = cues.cues.iter().filter(|cue| cue.enabled && repair_preceding(cue))
+            .filter_map(|cue| cue_frames_at(cue, format))
+            .map(preceding)
+            .filter(|at| *at >= recent_lower).min();
+        let mut missed: Vec<_> = cues.cues.iter().filter_map(|cue| {
+            let at = cue_frames_at(cue, format)?;
+            if !cue.enabled { return None; }
+            // The final occurrence determines the state of a repeating cue. A
+            // Show cue can be passed only once, at its first unseen occurrence.
+            let repeat = cue.repeat_policy();
+            let future = if repeat == CueRepeat::Show {
+                let first = preceding(at).checked_add(day)?;
+                (!cues.spent.contains_key(&cue.id) && first <= to).then_some(first)
+            } else {
+                let last = to - (to - at).rem_euclid(day);
+                // Frame zero is the re-arm baseline on a continuously followed wrap.
+                (at != 0 && last > from && (repeat != CueRepeat::Pass || last >= day || !cues.spent.contains_key(&cue.id)))
+                    .then_some(last)
+            };
+            if let Some(at) = future {
+                return Some((at, RecoveryCue { cue: cue.clone(), needs_repair: true }));
+            }
+            let at = preceding(at);
+            (lower.is_some_and(|lower| at >= lower) && latest_attempt(&cue.id).is_some())
+                .then(|| (at, RecoveryCue { cue: cue.clone(), needs_repair: repair_preceding(cue) }))
+        }).collect();
+        missed.sort_by_key(|(at, _)| *at);
+        let missed = missed.into_iter().map(|(_, cue)| cue).collect();
+        Ok(Some(missed))
+    }
+
+    pub(crate) fn resume_aes67_after_state_recovery(
+        &self, generation: u64, revisions: (u64, u64), before: TimecodePosition,
+        position: TimecodePosition, advance: i64, now: std::time::Instant, cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<(), &'static str> {
+        let mut gate = self.ingress.lock().map_err(|_| "The timecode clock is unavailable.")?;
+        if Self::recovery_revisions(&gate, generation) != Some(revisions)
+            || cancel.load(std::sync::atomic::Ordering::SeqCst)
+        {
+            return Err("The timecode source, cue settings or macro library changed during recovery.");
+        }
+        let from = self.position_with_offset(before).to_frames();
+        let through = self.position_with_offset(position);
+        let day = TimecodePosition::frames_in_a_day(through.rate, through.drop_frame);
+        let to = from.checked_add(advance).filter(|to| advance > 0 && to.rem_euclid(day) == through.to_frames())
+            .ok_or("The recovered timecode span is out of range.")?;
+        {
+            let mut list = self.cues.lock().map_err(|_| "The cue list is unavailable.")?;
+            if to >= day {
+                list.rearm(through.to_frames(), (through.rate, through.drop_frame));
+            }
+            let current_day = to - through.to_frames();
+            let skipped: Vec<_> = list.cues.iter().filter(|cue| {
+                let repeat = cue.repeat_policy();
+                cue.enabled && repeat != CueRepeat::Every
+                    && cue_frames_at(cue, (through.rate, through.drop_frame)).is_some_and(|at| {
+                        let last = to - (to - at).rem_euclid(day);
+                        last > from && (repeat == CueRepeat::Show || (at != 0 && last >= current_day))
+                    })
+            }).map(|cue| cue.id.clone()).collect();
+            for id in skipped {
+                list.spent.entry(id).or_insert(CueSpentKind::Skipped);
+            }
+        }
+        self.follow_aes67_position(&mut gate, generation, position, now)
+            .ok_or("The timecode clock is unavailable.")?;
+        Ok(())
+    }
+
+    pub(crate) fn resume_aes67_ltc(
+        &self,
+        generation: u64,
+        cue_revision: u64,
+        position: TimecodePosition,
+        now: std::time::Instant,
+    ) -> Result<(), &'static str> {
+        // Publish the new baseline while the same guard still protects both the source lease
+        // and the cue configuration. Checking the revision before taking the guard leaves a race.
+        let mut gate = self.ingress.lock().map_err(|_| "The timecode clock is unavailable.")?;
+        if gate.ltc != Some(LtcSource::Aes67(generation)) {
+            return Err("The AES67 input no longer owns the timecode clock.");
+        }
+        if gate.cue_revision != cue_revision {
+            return Err("The cue settings changed during the interruption. Arm again to follow the current list.");
+        }
+        self.follow_aes67_position(&mut gate, generation, position, now).ok_or("The timecode clock is unavailable.")?;
+        Ok(())
     }
     #[cfg(test)]
     pub fn feed_system_message(&self, bytes: &[u8], now: std::time::Instant) -> Option<TimecodePosition> {
@@ -2124,12 +2495,12 @@ impl TimecodeState {
             }
         };
         let position = assembled?;
-        if gate.master != Some((false, generation)) {
-            self.source_changed("MTC");
-            gate.master = Some((false, generation));
+        if gate.mtc_master != Some(generation) {
+            self.source_changed("MTC", &mut gate);
+            gate.mtc_master = Some(generation);
         }
         // Every position goes through the same door, whatever produced it.
-        self.push_position_inner(position, now)
+        self.push_position_inner(position, now, false)
     }
 
     /// Install the cue list and where its events go. Returns how many cues are configured.
@@ -2141,8 +2512,37 @@ impl TimecodeState {
         cues: Vec<TimecodeCue>,
         sink: Option<std::sync::mpsc::SyncSender<()>>,
     ) -> usize {
+        self.configure_cue_list(cues, sink, None)
+    }
+
+    pub fn configure_cues_with_settings(
+        &self,
+        cues: Vec<TimecodeCue>,
+        sink: Option<std::sync::mpsc::SyncSender<()>>,
+        offset_frames: i64,
+        drive: CueDrive,
+    ) -> usize {
+        self.configure_cue_list(cues, sink, Some((offset_frames, drive)))
+    }
+
+    fn configure_cue_list(
+        &self,
+        cues: Vec<TimecodeCue>,
+        sink: Option<std::sync::mpsc::SyncSender<()>>,
+        settings: Option<(i64, CueDrive)>,
+    ) -> usize {
+        // An installation cannot be split by a loss or a recovered baseline. The revision covers
+        // the list, offset, drive and dispatch sink as one configuration.
+        let mut ingress = self.ingress.lock().unwrap_or_else(|error| error.into_inner());
+        ingress.cue_revision = ingress.cue_revision.wrapping_add(1);
+        self.cancel_state_recovery();
+        self.cancel_unclaimed_orders(|_, _| true);
         let count = cues.len();
         if let Ok(mut guard) = self.cues.lock() {
+            if let Some((offset_frames, drive)) = settings {
+                self.offset_frames.store(offset_frames, std::sync::atomic::Ordering::Relaxed);
+                guard.set_drive(drive);
+            }
             // A new list must not inherit the spent marks of a list that no longer exists: the cue that was just
             // added would never fire.
             guard.set_cues(cues);
@@ -2164,12 +2564,21 @@ impl TimecodeState {
 
     /// Set the offset, in frames. `0` is no offset, and it is applied to every incoming position from now on.
     pub fn set_offset_frames(&self, frames: i64) {
-        self.offset_frames.store(frames, std::sync::atomic::Ordering::Relaxed);
+        let mut ingress = self.ingress.lock().unwrap_or_else(|error| error.into_inner());
+        if self.offset_frames.swap(frames, std::sync::atomic::Ordering::Relaxed) != frames {
+            ingress.cue_revision = ingress.cue_revision.wrapping_add(1);
+            self.cancel_state_recovery();
+            self.cancel_unclaimed_orders(|_, timed| timed.is_some());
+        }
     }
 
     /// What a source change needs: the new source may start anywhere, and its first position must arm the engine
     /// rather than fire a burst of cues whose crossings nobody saw.
     pub fn reset_cues(&self) {
+        let mut ingress = self.ingress.lock().unwrap_or_else(|error| error.into_inner());
+        ingress.cue_revision = ingress.cue_revision.wrapping_add(1);
+        self.cancel_state_recovery();
+        self.cancel_unclaimed_orders(|_, _| true);
         if let Ok(mut guard) = self.cues.lock() {
             guard.reset();
         }
@@ -2232,13 +2641,13 @@ impl TimecodeState {
     #[cfg(test)]
     pub fn push_position(&self, position: TimecodePosition, now: std::time::Instant) -> Option<TimecodePosition> {
         let _gate = self.ingress.lock().ok()?;
-        self.push_position_inner(position, now)
+        self.push_position_inner(position, now, false)
     }
-    fn push_position_inner(&self, position: TimecodePosition, now: std::time::Instant) -> Option<TimecodePosition> {
+    fn position_with_offset(&self, position: TimecodePosition) -> TimecodePosition {
         // The offset is applied **here**, at the single door, so every source gets it and the cue engine only ever
         // compares positions in the show's own timecode. Applying it further in would mean each source remembering to.
         let offset = self.offset_frames.load(std::sync::atomic::Ordering::Relaxed);
-        let position = if offset == 0 {
+        if offset == 0 {
             position
         } else {
             TimecodePosition::from_frames(
@@ -2246,7 +2655,13 @@ impl TimecodeState {
                 position.rate,
                 position.drop_frame,
             )
-        };
+        }
+    }
+
+    fn push_position_inner(
+        &self, position: TimecodePosition, now: std::time::Instant, from_aes67: bool,
+    ) -> Option<TimecodePosition> {
+        let position = self.position_with_offset(position);
         // **How long the door was silent, read BEFORE the timestamp is replaced.** This is the one place with the
         // clock, and after the two lines below the previous instant is gone — so a gap computed anywhere later would
         // be a gap computed from nothing. `None` on the first arrival after a list is installed, which is a different
@@ -2271,7 +2686,7 @@ impl TimecodeState {
                 let _ = sender.try_send(PositionUpdate { position, arrived_at: now, source_epoch: self.source_epoch.load(std::sync::atomic::Ordering::SeqCst) });
             }
         }
-        self.fire_cues(position, arrival_gap_ms);
+        self.fire_cues(position, arrival_gap_ms, from_aes67);
         Some(position)
     }
 
@@ -2285,19 +2700,29 @@ impl TimecodeState {
     /// refused, and neither is allowed to turn "the engine fired this cue" into "nobody knows". A refused ring is
     /// counted as a retry, and the events are still in the ledger for the consumer to pick up and the window to
     /// confirm.
-    fn fire_cues(&self, position: TimecodePosition, arrival_gap_ms: Option<u64>) {
+    fn fire_cues(&self, position: TimecodePosition, arrival_gap_ms: Option<u64>, from_aes67: bool) {
         let events = match self.cues.lock() {
             Ok(mut cues) => cues.feed(position, arrival_gap_ms),
             Err(_) => return,
         };
-        self.announce(events);
+        if events.iter().any(|event| matches!(event, CueEvent::Rearmed { .. } | CueEvent::Skipped { .. })) {
+            self.cancel_unclaimed_orders(|_, timed| timed.is_some());
+        }
+        let origin = if from_aes67 { CueOrigin::Aes67 } else { CueOrigin::Clock };
+        self.announce_from(events, origin);
     }
 
     /// The drive mode the list runs in — see [`CueDrive`]. It travels with the list, so it is set where the list is
     /// installed rather than by a command of its own: a mode and a list that arrived separately could disagree.
     pub fn set_drive(&self, drive: CueDrive) {
+        let mut ingress = self.ingress.lock().unwrap_or_else(|error| error.into_inner());
         if let Ok(mut cues) = self.cues.lock() {
-            cues.set_drive(drive);
+            if cues.drive() != drive {
+                cues.set_drive(drive);
+                ingress.cue_revision = ingress.cue_revision.wrapping_add(1);
+                self.cancel_state_recovery();
+                self.cancel_unclaimed_orders(|_, _| true);
+            }
         }
     }
 
@@ -2306,8 +2731,14 @@ impl TimecodeState {
     /// It is deliberately a mode of the **engine** rather than a flag a window keeps: the rule "a rehearsal emits
     /// nothing" is enforced where the events are, so no consumer can be written that forgets it.
     pub fn set_rehearsing(&self, rehearsing: bool) {
+        let mut ingress = self.ingress.lock().unwrap_or_else(|error| error.into_inner());
         if let Ok(mut cues) = self.cues.lock() {
-            cues.set_rehearsing(rehearsing);
+            if cues.is_rehearsing() != rehearsing {
+                cues.set_rehearsing(rehearsing);
+                ingress.cue_revision = ingress.cue_revision.wrapping_add(1);
+                self.cancel_state_recovery();
+                if rehearsing { self.cancel_unclaimed_orders(|_, _| true); }
+            }
         }
     }
 
@@ -2330,10 +2761,14 @@ impl TimecodeState {
     /// layer sends it, the ledger records it — which is why this route exists instead of a window firing the macro
     /// itself. It answers how many cues it fired: `0` means the sequence has reached the end of the list.
     pub fn sequential_go(&self) -> usize {
+        let mut ingress = self.ingress.lock().unwrap_or_else(|error| error.into_inner());
         let events = match self.cues.lock() {
             Ok(mut cues) => cues.go(),
             Err(_) => return 0,
         };
+        // Go may start a countdown or advance a rehearsal without delivering an event.
+        ingress.cue_revision = ingress.cue_revision.wrapping_add(1);
+        self.cancel_state_recovery();
         let count = events.len();
         self.announce(events);
         count
@@ -2347,6 +2782,10 @@ impl TimecodeState {
     /// and neither is allowed to turn "the engine fired this cue" into "nobody knows". A refused ring is counted as a
     /// retry, and the events are still in the ledger for the consumer to pick up and the window to confirm.
     fn announce(&self, events: Vec<CueEvent>) {
+        self.announce_from(events, CueOrigin::Go);
+    }
+
+    fn announce_from(&self, events: Vec<CueEvent>, origin: CueOrigin) {
         if events.is_empty() {
             return;
         }
@@ -2376,10 +2815,11 @@ impl TimecodeState {
         let Ok(mut deliveries) = self.deliveries.lock() else {
             return;
         };
+        let now = std::time::Instant::now();
         for (event, number) in events.into_iter().zip(numbers) {
             // Recorded before anything is announced: an event the ledger refuses is counted as lost right there, and
             // one it accepts is guaranteed to be readable by the consumer and the window even if the ring is refused.
-            let Ok(stamped) = deliveries.record(event) else {
+            let Ok(stamped) = deliveries.record(event, origin, now) else {
                 continue;
             };
             // **The as-run line, written here because this is the only place that knows both halves.** The ledger has
@@ -2402,11 +2842,10 @@ impl TimecodeState {
         }
     }
 
-    /// The events the engine fired that the window has not confirmed yet — what the window drains when it starts
-    /// listening, and what the consumer announces.
+    /// The events still awaiting settlement, for a window that starts listening or missed an announcement.
     ///
-    /// Reading never removes: an event leaves this list only when the window **confirms** it (see [`confirm_cues`]),
-    /// so a window that reads and then fails cannot lose the order by having read it.
+    /// Reading never removes. The executor settles admitted macros, the window acknowledges notices,
+    /// and AES67 loss retires crossings that have yet to enter the executor.
     pub fn pending_cues(&self) -> Vec<StampedCueEvent> {
         self.deliveries.lock().map(|guard| guard.pending.clone()).unwrap_or_default()
     }
@@ -2429,31 +2868,168 @@ impl TimecodeState {
             .unwrap_or_default()
     }
 
+    pub(crate) fn invalidate_recovery_macro_library(&self) {
+        // The commit checks the cancellation flag while holding this guard.
+        // A library edit does not change the cue positions used by manual Arm.
+        let mut ingress = self.ingress.lock().unwrap_or_else(|e| e.into_inner());
+        ingress.recovery_macro_revision = ingress.recovery_macro_revision.wrapping_add(1);
+        self.cancel_state_recovery();
+    }
+
+    fn cancel_state_recovery(&self) {
+        if let Ok(mut deliveries) = self.deliveries.lock() {
+            deliveries.begin_aes67_history();
+            if let Some(cancel) = &deliveries.recovery_cancel {
+                cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+    }
+
+    pub(crate) fn reserve_state_recovery(
+        &self, generation: u64, revisions: (u64, u64), cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) -> Option<impl Drop + '_> {
+        struct Reservation<'a>(&'a TimecodeState);
+        impl Drop for Reservation<'_> {
+            fn drop(&mut self) {
+                if let Ok(mut deliveries) = self.0.deliveries.lock() {
+                    deliveries.recovery_cancel = None;
+                }
+            }
+        }
+        let gate = self.ingress.lock().ok()?;
+        if Self::recovery_revisions(&gate, generation) != Some(revisions)
+            || cancel.load(std::sync::atomic::Ordering::SeqCst)
+        {
+            return None;
+        }
+        let mut deliveries = self.deliveries.lock().ok()?;
+        if deliveries.claimed.is_some() || deliveries.recovery_cancel.is_some() { return None; }
+        deliveries.recovery_cancel = Some(cancel);
+        Some(Reservation(self))
+    }
+
+    pub(crate) fn claim_cue_dispatch(
+        &self, seq: u64, macro_id: &str, index: usize,
+    ) -> Result<CueDispatchAdmission<'_>, &'static str> {
+        self.expire_pending_cue_orders(std::time::Instant::now());
+        let mut deliveries = self.deliveries.lock().map_err(|_| "Cue delivery is unavailable.")?;
+        let Some(head) = deliveries.pending.iter().find(|entry| matches!(
+            entry.event, CueEvent::Fired { macro_id: Some(_), .. }
+                | CueEvent::Fired { macro_index: Some(_), .. }
+        )) else {
+            return Ok(CueDispatchAdmission::Settled);
+        };
+        if head.seq != seq {
+            return Ok(if deliveries.pending.iter().any(|entry| entry.seq == seq) {
+                CueDispatchAdmission::Waiting
+            } else {
+                CueDispatchAdmission::Settled
+            });
+        }
+        let CueEvent::Fired { macro_id: ref id, macro_index, .. } = head.event else {
+            unreachable!("the head is a bound fired cue");
+        };
+        let matches = id.as_deref().map_or_else(|| macro_index == Some(index), |id| id == macro_id);
+        let stable_macro_id = id.is_some();
+        if !matches {
+            return Err("The delivered cue does not name this macro.");
+        }
+        if deliveries.claimed.is_some() || deliveries.recovery_cancel.is_some() {
+            return Ok(CueDispatchAdmission::Waiting);
+        }
+        deliveries.claimed = Some(seq);
+        Ok(CueDispatchAdmission::Admitted(CueDispatch {
+            state: self, seq, outcome: CueOutcome::Failed, execution: None, stable_macro_id,
+        }))
+    }
+
+    pub(crate) fn expire_pending_cue_orders(&self, now: std::time::Instant) {
+        self.cancel_unclaimed_orders(|_, timed| timed.is_some_and(
+            |(_, crossed)| now.saturating_duration_since(crossed) >= CUE_DISPATCH_MAX_LATENESS));
+    }
+
+    fn cancel_pending_aes67_orders(&self) {
+        self.cancel_unclaimed_orders(|_, timed| timed.is_some_and(|(origin, _)| origin == CueOrigin::Aes67));
+    }
+
+    /// Cancellation and admission share the ledger lock. An admitted macro keeps its ticket until
+    /// the executor settles it, because writes may already be in progress.
+    fn cancel_unclaimed_orders(
+        &self, should_cancel: impl Fn(&CueEvent, Option<(CueOrigin, std::time::Instant)>) -> bool,
+    ) {
+        let Ok(mut deliveries) = self.deliveries.lock() else { return; };
+        let cancelled: Vec<_> = deliveries.pending.iter()
+            .filter(|entry| Some(entry.seq) != deliveries.claimed && matches!(entry.event, CueEvent::Fired { .. }))
+            .filter(|entry| should_cancel(&entry.event, deliveries.timed_orders.get(&entry.seq).copied()))
+            .map(|entry| entry.seq).collect();
+        if cancelled.is_empty() { return; }
+        let mut record = self.as_run.lock().ok();
+        for seq in cancelled {
+            if deliveries.settle(seq, CueOutcome::Cancelled) {
+                if let Some(record) = record.as_mut() { record.settle(seq, CueOutcome::Cancelled); }
+            }
+        }
+    }
+
+    fn finish_cue_dispatch(&self, seq: u64, outcome: CueOutcome, execution: Option<CueExecution>) {
+        if let Ok(mut deliveries) = self.deliveries.lock() {
+            if deliveries.claimed != Some(seq) { return; }
+            deliveries.claimed = None;
+            if deliveries.settle(seq, outcome) {
+                if let Ok(mut record) = self.as_run.lock() {
+                    record.settle_with_execution(seq, outcome, execution);
+                }
+            }
+        }
+    }
+
     /// Apply what the window did with a batch of orders, and return how many were still waiting.
     ///
     /// A receipt that is not pending is not an error: a retried hand-over can have the window confirm the same event
     /// twice, and the second confirmation is simply nothing left to do.
     pub fn confirm_cues(&self, confirmations: &[(u64, CueOutcome)]) -> usize {
-        let settled = {
-            let Ok(mut deliveries) = self.deliveries.lock() else {
-                return 0;
-            };
-            confirmations
-                .iter()
-                .filter(|(seq, outcome)| deliveries.settle(*seq, *outcome))
-                .count()
-        };
-        // And the as-run line the order produced carries what the window said about it. **After** the ledger settles,
-        // and only when it settled something: a confirmation the ledger refused — one for an event it no longer holds —
-        // must not mark a line as answered when nothing was answered.
-        if settled > 0 {
-            if let Ok(mut record) = self.as_run.lock() {
-                for (seq, outcome) in confirmations {
-                    record.settle(*seq, *outcome);
+        self.apply_cue_confirmations(confirmations, false, None)
+    }
+
+    pub(crate) fn confirm_window_cues(&self, confirmations: &[(u64, CueOutcome)]) -> usize {
+        self.confirm_window_cues_with_library(confirmations, None)
+    }
+
+    pub(crate) fn confirm_window_cues_with_library(
+        &self, confirmations: &[(u64, CueOutcome)], saved_library: Option<&[String]>,
+    ) -> usize {
+        self.apply_cue_confirmations(confirmations, true, saved_library)
+    }
+
+    fn apply_cue_confirmations(
+        &self, confirmations: &[(u64, CueOutcome)], from_window: bool, saved_library: Option<&[String]>,
+    ) -> usize {
+        let Ok(mut deliveries) = self.deliveries.lock() else { return 0; };
+        let mut record = self.as_run.lock().ok();
+        let mut count = 0;
+        for &(seq, outcome) in confirmations {
+            if deliveries.claimed == Some(seq) { continue; }
+            if from_window {
+                if let Some(CueEvent::Fired { macro_id, macro_index, .. }) = deliveries.pending.iter()
+                    .find(|entry| entry.seq == seq).map(|entry| &entry.event)
+                {
+                    if outcome != CueOutcome::Nothing { continue; }
+                    let bound = macro_id.is_some() || macro_index.is_some();
+                    let genuinely_missing = saved_library.is_some_and(|ids| {
+                        macro_id.as_ref().map_or_else(
+                            || macro_index.is_some_and(|index| index >= ids.len()),
+                            |id| !ids.contains(id),
+                        )
+                    });
+                    if bound && !genuinely_missing { continue; }
                 }
             }
+            if deliveries.settle(seq, outcome) {
+                count += 1;
+                if let Some(record) = record.as_mut() { record.settle(seq, outcome); }
+            }
         }
-        settled
+        count
     }
 
     pub fn as_run_batch(&self, now: std::time::Instant, force: bool) -> Option<(u64, Vec<AsRunLine>)> {
@@ -2610,6 +3186,7 @@ impl TimecodeState {
             cues_cancelled: deliveries.as_ref().map(|d| d.cancelled).unwrap_or(0),
             cues_dropped: deliveries.as_ref().map(|d| d.dropped).unwrap_or(0),
             cues_unconfirmed_writes: deliveries.as_ref().map(|d| d.unconfirmed_writes).unwrap_or(0),
+            cues_execution_unknown: deliveries.as_ref().map(|d| d.execution_unknown).unwrap_or(0),
             fired_unconfirmed: unconfirmed,
             deliveries_deferred: deferred,
             deliveries_lost: lost,
@@ -2624,6 +3201,336 @@ impl TimecodeState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cue_receipt_can_enter_the_executor_once_and_is_settled_there() {
+        use std::sync::Barrier;
+
+        let state = TimecodeState::default();
+        state.announce(vec![CueEvent::Fired { id: "A".into(), at: "00:00:00:02".into(), macro_id: Some("mk-A".into()), macro_index: None }]);
+        let seq = state.pending_cues()[0].seq;
+        assert!(state.claim_cue_dispatch(seq, "mk-B", 0).is_err());
+        assert_eq!(state.confirm_window_cues(&[(seq, CueOutcome::Delivered)]), 0);
+        assert_eq!(state.confirm_window_cues(&[(seq, CueOutcome::Nothing), (seq, CueOutcome::Blocked)]), 0);
+        let ready = Barrier::new(2);
+        let attempted = Barrier::new(2);
+        let observations = std::thread::scope(|scope| {
+            let try_dispatch = || {
+                ready.wait();
+                let mut claim = state.claim_cue_dispatch(seq, "mk-A", 0);
+                let observation = if let Ok(CueDispatchAdmission::Admitted(claim)) = claim.as_mut() {
+                    claim.submitted("fixture-macro");
+                    Some((
+                        state.confirm_window_cues(&[(seq, CueOutcome::Nothing)]),
+                        state.snapshot().fired_unconfirmed,
+                    ))
+                } else {
+                    None
+                };
+                attempted.wait();
+                if let CueDispatchAdmission::Admitted(claim) = claim.unwrap() { claim.finish(CueOutcome::Delivered); }
+                observation
+            };
+            let first = scope.spawn(try_dispatch);
+            let second = scope.spawn(try_dispatch);
+            [first.join().unwrap(), second.join().unwrap()]
+        });
+        assert_eq!(observations.into_iter().flatten().collect::<Vec<_>>(), vec![(0, 1)]);
+        assert!(matches!(state.claim_cue_dispatch(seq, "mk-A", 0), Ok(CueDispatchAdmission::Settled)));
+        assert_eq!(state.as_run_lines()[0].outcome, Some(CueOutcome::Delivered));
+    }
+
+    #[test]
+    fn only_a_truly_unbound_fired_cue_can_be_acknowledged_from_the_window() {
+        let state = TimecodeState::default();
+        state.announce(vec![CueEvent::Fired {
+            id: "A".into(), at: "00:00:00:02".into(), macro_id: None, macro_index: None,
+        }]);
+        let seq = state.pending_cues()[0].seq;
+        assert_eq!(state.confirm_window_cues(&[(seq, CueOutcome::Delivered)]), 0);
+        assert_eq!(state.confirm_window_cues(&[(seq, CueOutcome::Nothing)]), 1);
+        assert!(state.pending_cues().is_empty());
+        assert_eq!(state.as_run_lines()[0].outcome, Some(CueOutcome::Nothing));
+    }
+
+    #[test]
+    fn aes67_loss_retires_an_unclaimed_crossing_and_preserves_a_running_cue() {
+        let state = TimecodeState::default();
+        let now = std::time::Instant::now();
+        let at = |frame| TimecodePosition::from_frames(frame, TimecodeRate::Fps25, false);
+        let mut once = cue("on", 1, 0);
+        once.repeat = Some(CueRepeat::Show);
+        let mut running_cue = cue("running", 1, 0);
+        running_cue.macro_index = Some(1);
+        let mut later = cue("later", 3, 0);
+        later.macro_index = Some(2);
+        state.configure_cues(vec![once, running_cue, later], None);
+        state.activate_aes67_ltc(1).unwrap();
+        state.arm_aes67_ltc(1, true, at(24), now).unwrap();
+        state.accept_aes67_ltc(1, at(25), now).unwrap();
+        let pending = state.pending_cues();
+        let (stale, running) = (pending[0].seq, pending[1].seq);
+        assert!(matches!(state.claim_cue_dispatch(running, "legacy", 1), Ok(CueDispatchAdmission::Waiting)));
+        state.announce(vec![CueEvent::Fired {
+            id: "go".into(), at: "00:00:01:00".into(), macro_id: None, macro_index: Some(3),
+        }]);
+
+        let mut action = match state.claim_cue_dispatch(stale, "legacy", 0).unwrap() {
+            CueDispatchAdmission::Admitted(action) => action,
+            _ => panic!("the head must be admitted"),
+        };
+        action.submitted("fixture-macro");
+        let (revision, _) = state.lose_aes67_ltc(1).unwrap();
+        state.resume_aes67_ltc(1, revision, at(74), now).unwrap();
+        state.accept_aes67_ltc(1, at(75), now).unwrap();
+        assert!(matches!(state.claim_cue_dispatch(running, "legacy", 1), Ok(CueDispatchAdmission::Settled)));
+        let remaining = state.pending_cues();
+        assert_eq!(remaining.iter().map(|delivery| event_id(&delivery.event)).collect::<Vec<_>>(),
+                   vec!["on", "go", "later"]);
+        assert!(matches!(state.claim_cue_dispatch(remaining[2].seq, "legacy", 2), Ok(CueDispatchAdmission::Waiting)));
+        assert_eq!(state.as_run_lines()[1].outcome, Some(CueOutcome::Cancelled));
+        assert!(state.snapshot().spent_ids.contains(&"on".to_string()));
+        assert_eq!(state.as_run_lines()[0].outcome, None);
+        action.finish(CueOutcome::Delivered);
+        assert_eq!(state.as_run_lines()[0].outcome, Some(CueOutcome::Delivered));
+    }
+
+    #[test]
+    fn lost_result_stays_unknown_and_a_later_ack_cannot_overwrite_it() {
+        let state = TimecodeState::default();
+        let fired = |id: &str| CueEvent::Fired { id: id.into(), at: "00:00:00:02".into(), macro_id: None, macro_index: Some(2) };
+        state.announce(vec![fired("A"), fired("B")]);
+        let pending = state.pending_cues();
+        let (a, b) = (pending[0].seq, pending[1].seq);
+        assert!(state.claim_cue_dispatch(a, "old-index-reference", 1).is_err());
+        let CueDispatchAdmission::Admitted(mut uncertain) =
+            state.claim_cue_dispatch(a, "old-index-reference", 2).unwrap()
+        else { panic!("the oldest bound receipt can start"); };
+        uncertain.submitted("fixture-macro");
+        drop(uncertain);
+        assert_eq!(state.confirm_cues(&[(a, CueOutcome::Delivered), (b, CueOutcome::Unconfirmed)]), 1);
+        let lines = state.as_run_lines();
+        assert_eq!(lines[0].outcome, Some(CueOutcome::ExecutionUnknown));
+        assert_eq!(lines[1].outcome, Some(CueOutcome::Unconfirmed));
+        assert_eq!(state.snapshot().cues_execution_unknown, 1);
+        assert!(matches!(state.claim_cue_dispatch(a, "old-index-reference", 2), Ok(CueDispatchAdmission::Settled)));
+    }
+
+    #[test]
+    fn fifo_survives_reversed_requests_and_cancels_stale_crossings_at_the_deadline() {
+        let state = TimecodeState::default();
+        let fired = |id: &str| CueEvent::Fired { id: id.into(), at: "00:00:00:02".into(),
+            macro_id: Some("same-macro".into()), macro_index: None };
+        state.announce_from(vec![fired("A"), fired("B")], CueOrigin::Aes67);
+        state.announce(vec![fired("GO")]);
+        let pending = state.pending_cues();
+        let (a, b, go) = (pending[0].seq, pending[1].seq, pending[2].seq);
+        let claim = |seq| state.claim_cue_dispatch(seq, "same-macro", 0).unwrap();
+        assert!(matches!(claim(b), CueDispatchAdmission::Waiting));
+        let CueDispatchAdmission::Admitted(mut first) = claim(a) else { panic!("head must be ready"); };
+        first.submitted("fixture-macro");
+        assert!(matches!(claim(a), CueDispatchAdmission::Waiting));
+        assert!(matches!(claim(b), CueDispatchAdmission::Waiting));
+        state.expire_pending_cue_orders(std::time::Instant::now() + CUE_DISPATCH_MAX_LATENESS);
+        assert!(matches!(claim(b), CueDispatchAdmission::Settled));
+        assert!(matches!(claim(go), CueDispatchAdmission::Waiting));
+        first.report(Some(42100), 3);
+        first.finish(CueOutcome::Delivered);
+        assert_eq!(state.as_run_lines()[0].execution.as_ref().unwrap().source_port, Some(42100));
+        assert!(state.as_run_lines()[1].execution.is_none());
+        let CueDispatchAdmission::Admitted(next) = claim(go) else { panic!("manual Go must not expire"); };
+        next.finish(CueOutcome::Delivered);
+        assert_eq!(state.as_run_lines().iter().map(|row| row.outcome).collect::<Vec<_>>(),
+            vec![Some(CueOutcome::Delivered), Some(CueOutcome::Cancelled), Some(CueOutcome::Delivered)]);
+    }
+
+    #[test]
+    fn missing_bound_macro_needs_the_saved_library_and_monitor_retires_pending_writes() {
+        let state = TimecodeState::default();
+        let fired = |id: &str| CueEvent::Fired { id: id.into(), at: "00:00:00:02".into(),
+            macro_id: Some(id.into()), macro_index: None };
+        state.announce(vec![fired("missing"), fired("valid")]);
+        let orders = state.pending_cues();
+        let ack = [(orders[0].seq, CueOutcome::Nothing)];
+        assert_eq!(state.confirm_window_cues(&ack), 0);
+        let actual = vec!["missing".to_string(), "valid".to_string()];
+        assert_eq!(state.confirm_window_cues_with_library(&ack, Some(&actual)), 0);
+        assert_eq!(state.confirm_window_cues_with_library(&ack, Some(&actual[1..])), 1);
+        state.set_rehearsing(true);
+        assert!(matches!(state.claim_cue_dispatch(orders[1].seq, "valid", 0),
+            Ok(CueDispatchAdmission::Settled)));
+        assert_eq!(state.as_run_lines()[1].outcome, Some(CueOutcome::Cancelled));
+    }
+
+    #[test]
+    fn manual_rewind_requires_the_same_followed_context_and_sender() {
+        use std::time::Instant;
+        let at = |frame| TimecodePosition::from_frames(frame, TimecodeRate::Fps30, false);
+        let now = Instant::now();
+        for case in ["rewind", "sender change", "context changed before loss", "advance", "midnight"] {
+            let state = TimecodeState::default();
+            let pass = cue("pass", 1, 0);
+            let mut once = cue("once", 1, 1);
+            once.repeat = Some(CueRepeat::Show);
+            state.configure_cues(vec![pass, once], None);
+            state.activate_aes67_ltc(1).unwrap();
+            state.arm_aes67_ltc(1, true, at(29), now).unwrap();
+            state.accept_aes67_ltc(1, at(31), now).unwrap();
+            if case == "context changed before loss" { state.set_offset_frames(1); }
+            if case == "midnight" { state.accept_aes67_ltc(1, at(-2), now).unwrap(); }
+            assert!(state.lose_aes67_ltc(1).is_some());
+            let restart = if case == "advance" { 60 } else { 0 };
+            state.arm_aes67_ltc(1, case != "sender change", at(restart), now).unwrap();
+            let expected = if case == "rewind" { vec!["once"] } else { vec!["once", "pass"] };
+            assert_eq!(state.snapshot().spent_ids, expected, "{case}");
+            assert_eq!(state.as_run_lines().iter().filter(|line| line.id == "once").count(), 1);
+        }
+    }
+
+    #[test]
+    fn a_manual_arm_does_not_restore_failed_cues_from_the_previous_baseline() {
+        let now = std::time::Instant::now();
+        let at = |frame| TimecodePosition::from_frames(frame, TimecodeRate::Fps25, false);
+        for settles_late in [false, true] {
+            let state = TimecodeState::default();
+            state.configure_cues(vec![cue("mute", 1, 0)], None);
+            state.activate_aes67_ltc(1).unwrap();
+            state.arm_aes67_ltc(1, true, at(24), now).unwrap();
+            state.accept_aes67_ltc(1, at(25), now).unwrap();
+            state.accept_aes67_ltc(1, at(30), now).unwrap();
+            let seq = state.pending_cues()[0].seq;
+            let CueDispatchAdmission::Admitted(action) = state.claim_cue_dispatch(seq, "fixture", 0).unwrap()
+                else { panic!("the crossed cue must be available"); };
+            let mut action = Some(action);
+            if !settles_late {
+                action.take().unwrap().finish(CueOutcome::Failed);
+            }
+            let (first_revision, _) = state.lose_aes67_ltc(1).unwrap();
+            if !settles_late {
+                let before_arm = state.aes67_recovery_cues(1, first_revision, at(30), 0, 1, Some(std::time::Instant::now()))
+                    .unwrap().unwrap();
+                assert!(before_arm[0].needs_repair, "the current pass still repairs a failed write");
+            }
+            // Rewind within the same show but choose a position after the old
+            // cue as the new playhead baseline. There is no new crossing of it.
+            state.arm_aes67_ltc(1, true, at(27), now).unwrap();
+            if let Some(action) = action {
+                action.finish(CueOutcome::Failed);
+            }
+            let (revision, _) = state.lose_aes67_ltc(1).unwrap();
+            let repair = state.aes67_recovery_cues(1, revision, at(27), 0, 5, Some(std::time::Instant::now()))
+                .unwrap().unwrap();
+            assert!(repair.is_empty(), "the previous pass cannot set the new pass's state");
+            assert_eq!(state.as_run_lines()[0].outcome, Some(CueOutcome::Failed));
+        }
+    }
+
+    #[test]
+    fn publishing_a_macro_library_invalidates_a_planned_rearm() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+        let state = TimecodeState::default();
+        let now = std::time::Instant::now();
+        state.activate_aes67_ltc(1).unwrap();
+        state.arm_aes67_ltc(1, true, at(1, 0), now).unwrap();
+        let (revision, _) = state.lose_aes67_ltc(1).unwrap();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let _reservation = state.reserve_state_recovery(1, (revision, 0), cancel.clone()).unwrap();
+
+        state.invalidate_recovery_macro_library();
+
+        assert!(cancel.load(Ordering::SeqCst));
+        assert!(state.resume_aes67_after_state_recovery(1, (revision, 0), at(1, 0), at(2, 0), 25, now, &cancel).is_err());
+        assert!(state.as_run_lines().is_empty());
+    }
+
+    #[test]
+    fn recovery_uses_the_last_pass_but_keeps_start_spent_across_midnight() {
+        use std::sync::atomic::AtomicBool;
+        let state = TimecodeState::default();
+        let now = std::time::Instant::now();
+        let format = TimecodeRate::Fps25;
+        let mut start = cue("start", 0, 3);
+        start.repeat = Some(CueRepeat::Show);
+        let end = cue_at("end-of-day", format, 23, 59, 59, 23);
+        state.configure_cues(vec![start, cue("early", 0, 5), cue("next", 0, 9), end], None);
+        state.activate_aes67_ltc(1).unwrap();
+        let before = at_rate(23, 59, 59, 20, format);
+        state.arm_aes67_ltc(1, true, before, now).unwrap();
+        let (revision, _) = state.lose_aes67_ltc(1).unwrap();
+
+        let through = at(0, 8);
+        let advance = TimecodePosition::frames_in_a_day(format, false) + 13;
+        let skipped = state.aes67_recovery_cues(1, revision, before, 0, advance, Some(now)).unwrap().unwrap();
+        assert_eq!(skipped.iter().map(|row| row.cue.id.as_str()).collect::<Vec<_>>(),
+            ["start", "next", "end-of-day", "early"]);
+        state.resume_aes67_after_state_recovery(1, (revision, 0), before, through, advance, now, &AtomicBool::new(false))
+            .unwrap();
+        state.accept_aes67_ltc(1, at(0, 9), now).unwrap();
+        assert_eq!(state.as_run_lines().iter().map(|row| row.id.as_str()).collect::<Vec<_>>(), ["next"]);
+        assert!(state.snapshot().spent_ids.contains(&"start".to_string()));
+    }
+
+    #[test]
+    fn library_revision_revokes_a_ticket_before_it_reserves_the_dispatcher() {
+        use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
+        let state = TimecodeState::default();
+        state.activate_aes67_ltc(1).unwrap();
+        let old = state.lose_aes67_ltc(1).unwrap();
+        let token = Arc::new(AtomicBool::new(false));
+        // Even saving identical macro bytes changes the library revision.
+        state.invalidate_recovery_macro_library();
+        assert!(!token.load(Ordering::SeqCst));
+        assert!(state.reserve_state_recovery(1, old, token.clone()).is_none());
+        let current = state.aes67_recovery_revisions(1).unwrap();
+        assert_ne!(current, old);
+        let reservation = state.reserve_state_recovery(1, current, token.clone()).unwrap();
+        state.invalidate_recovery_macro_library();
+        assert!(token.load(Ordering::SeqCst));
+        drop(reservation);
+    }
+
+    #[test]
+    fn recovery_rechecks_crossings_while_confirming_a_ticket_from_the_next_day() {
+        let state = TimecodeState::default();
+        let now = std::time::Instant::now();
+        state.configure_cues(vec![cue("mute", 0, 5)], None);
+        state.activate_aes67_ltc(1).unwrap();
+        state.arm_aes67_ltc(1, true, at(0, 4), now).unwrap();
+        state.accept_aes67_ltc(1, at(0, 5), now).unwrap();
+        state.lose_aes67_ltc(1).unwrap();
+        let before = at_rate(23, 59, 59, 20, TimecodeRate::Fps25);
+        state.arm_aes67_ltc(1, true, before, now).unwrap();
+        let (revision, _) = state.lose_aes67_ltc(1).unwrap();
+        assert!(state.snapshot().spent_ids.contains(&"mute".to_string()));
+
+        let first = state.aes67_recovery_cues(1, revision, before, 0, 9, None).unwrap().unwrap();
+        assert!(first.is_empty());
+        let during_writes = state.aes67_recovery_cues(1, revision, before, 9, 10, None).unwrap().unwrap();
+        assert_eq!(during_writes[0].cue.id, "mute");
+        assert!(during_writes[0].needs_repair);
+    }
+
+    #[test]
+    fn saving_macros_does_not_break_manual_rewind_of_pass_cues() {
+        let state = TimecodeState::default();
+        let now = std::time::Instant::now();
+        let mut once = cue("once", 1, 0);
+        once.repeat = Some(CueRepeat::Show);
+        state.configure_cues(vec![once, cue("pass", 1, 0)], None);
+        state.activate_aes67_ltc(1).unwrap();
+        state.arm_aes67_ltc(1, true, at(0, 24), now).unwrap();
+        state.accept_aes67_ltc(1, at(1, 0), now).unwrap();
+        state.lose_aes67_ltc(1).unwrap();
+
+        state.invalidate_recovery_macro_library();
+        state.arm_aes67_ltc(1, true, at(0, 24), now).unwrap();
+        state.accept_aes67_ltc(1, at(1, 0), now).unwrap();
+
+        let lines = state.as_run_lines();
+        assert_eq!(lines.iter().filter(|line| line.id == "once").count(), 1);
+        assert_eq!(lines.iter().filter(|line| line.id == "pass").count(), 2);
+    }
 
     fn cue(id: &str, seconds: u32, frames: u32) -> TimecodeCue {
         TimecodeCue {
@@ -3011,6 +3918,7 @@ mod tests {
                 spent: "fired".to_string(),
                 wall_ms: 1,
                 outcome: Some(CueOutcome::Delivered),
+                execution: None,
                 across_silence: None,
                 jumped_ms: None,
                 arrival_gap_ms: None,
@@ -3034,6 +3942,7 @@ mod tests {
                 spent: "fired".to_string(),
                 wall_ms: 1,
                 outcome: None,
+                execution: None,
                 across_silence: None,
                 jumped_ms: None,
                 arrival_gap_ms: None,
@@ -4252,11 +5161,11 @@ mod tests {
     #[test]
     fn retired_callbacks_cannot_commit_after_stop_or_replace() {
         let state=std::sync::Arc::new(TimecodeState::default());
-        state.activate_ltc(1);state.accept_ltc(1,at(0,0),std::time::Instant::now());
+        state.activate_ltc(1).unwrap();state.accept_ltc(1,at(0,0),std::time::Instant::now());
         let (resume,wait)=std::sync::mpsc::channel();
         let old=state.clone();
         let worker=std::thread::spawn(move || {wait.recv().unwrap();old.accept_ltc(1,at(10,0),std::time::Instant::now())});
-        state.retire_ltc(1);state.activate_ltc(2);
+        state.retire_ltc(1);state.activate_ltc(2).unwrap();
         assert!(state.snapshot().position.is_none(), "new source does not relabel the old position");
         state.accept_ltc(2,at(2,0),std::time::Instant::now());
         resume.send(()).unwrap();assert!(worker.join().unwrap().is_none());
@@ -4267,7 +5176,7 @@ mod tests {
     #[test]
     fn ltc_owns_the_clock_until_explicit_stop_and_mtc_then_arms_only() {
         let state=TimecodeState::default();state.configure_cues(vec![cue("one",1,0)],None);
-        state.activate_ltc(1);state.accept_ltc(1,at(0,0),std::time::Instant::now());
+        state.activate_ltc(1).unwrap();state.accept_ltc(1,at(0,0),std::time::Instant::now());
         state.activate_midi_input(4);
         let full=[0xf0,0x7f,0x7f,1,1,0x20,0,2,0,0xf7];
         assert!(state.feed_mtc_generation(4,&full,std::time::Instant::now()).is_none());
@@ -4279,6 +5188,39 @@ mod tests {
         assert_eq!(state.snapshot().source,"LTC", "notes do not claim a timecode source");
         assert!(state.feed_mtc_generation(5,&full,std::time::Instant::now()).is_some());
         assert_eq!(state.snapshot().source,"MTC");assert!(state.pending_cues().is_empty());
+    }
+
+    #[test]
+    fn aes67_is_exclusive_and_keeps_spent_cues_across_loss_and_handoff() {
+        let state = TimecodeState::default();
+        let mut show = cue("once", 1, 0);
+        show.repeat = Some(CueRepeat::Show);
+        state.configure_cues(vec![show], None);
+        let now = std::time::Instant::now();
+        state.activate_midi_input(3);
+        state.activate_ltc(3).unwrap();
+        assert!(state.activate_aes67_ltc(3).is_err());
+        state.retire_ltc(3);
+        state.activate_aes67_ltc(3).unwrap();
+        assert!(state.activate_ltc(3).is_err());
+        let mtc = [0xf0, 0x7f, 0x7f, 1, 1, 0x20, 0, 0, 0, 0xf7];
+        assert!(state.feed_mtc_generation(3, &mtc, now).is_none());
+        assert!(state.accept_ltc(3, at(0, 24), now).is_none());
+        state.accept_aes67_ltc(3, at(0, 24), now);
+        state.accept_aes67_ltc(3, at(1, 0), now);
+        assert_eq!(state.pending_cues().len(), 1);
+        assert!(state.lose_aes67_ltc(3).is_some());
+        assert!(state.feed_mtc_generation(3, &mtc, now).is_none(), "loss retains the AES67 lease");
+        state.accept_aes67_ltc(3, at(0, 24), now);
+        state.accept_aes67_ltc(3, at(1, 0), now);
+        assert!(state.pending_cues().is_empty(), "reacquisition does not fire the cancelled cue");
+        assert_eq!(state.as_run_lines()[0].outcome, Some(CueOutcome::Cancelled));
+        state.retire_aes67_ltc(3);
+        assert!(state.accept_aes67_ltc(3, at(1, 1), now).is_none(), "retired callback");
+        assert!(state.feed_mtc_generation(3, &mtc, now).is_some());
+        let later = [0xf0, 0x7f, 0x7f, 1, 1, 0x20, 0, 1, 0, 0xf7];
+        assert!(state.feed_mtc_generation(3, &later, now).is_some());
+        assert!(state.pending_cues().is_empty(), "MTC fallback preserves spent marks");
     }
 
     #[test]

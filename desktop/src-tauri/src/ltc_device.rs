@@ -583,7 +583,7 @@ impl LtcInputHandle {
                 }
                 // The stream has played successfully, but every callback was rejected
                 // until this source activation. Reset occurs before the first accepted frame.
-                state.activate_ltc(generation);
+                state.activate_ltc(generation)?;
                 *self.inner.source.lock().unwrap_or_else(|e| e.into_inner()) = Some((Arc::downgrade(&state), generation));
                 if let Ok(mut guard) = self.inner.stop.lock() {
                     *guard = Some(stop_sender);

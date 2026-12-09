@@ -420,6 +420,7 @@ export async function installDesktopStub(call, { strict = false } = {}) {
           }
           if (cmd === 'default_show_runner_config') return JSON.parse(JSON.stringify(DEFAULT_CONFIG));
           if (cmd === 'load_macro_library') return savedLibrary || { schemaVersion: 1, selectedIndex: 0, macros: [] };
+          if (cmd === 'timecode_pending_cues') return [];
           if (cmd === 'save_macro_library') {
             savedLibrary = args.library;
             window.__SAVED_LIBRARY = JSON.parse(JSON.stringify(args.library));

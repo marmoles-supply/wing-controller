@@ -1622,7 +1622,7 @@
       const hint = typeof config.rateHint === "function" ? config.rateHint() : list[0]?.at?.rate;
       const boundary = toFrames(parsed, framesPerSecond({ rate: hint || "fps25" }));
       for (const cue of list) {
-        if (toFrames(cue.at, framesPerSecond(cue.at)) > boundary) mark(cue.id, null);
+        if (cueRepeat(cue) !== "show" && toFrames(cue.at, framesPerSecond(cue.at)) > boundary) mark(cue.id, null);
       }
     }
 
@@ -1901,7 +1901,7 @@
     LOCKED_KEY,
     outcomeLabel: (outcome) => ({delivered: "executed", blocked: "blocked", nothing: "no macro",
       failed: "failed", cancelled: "cancelled", dropped: "dropped", superseded: "superseded",
-      unconfirmed: "executed; writes unconfirmed"}[outcome] || "outcome unknown"),
+      unconfirmed: "executed; writes unconfirmed", execution_unknown: "execution unknown; check the console"}[outcome] || "outcome unknown"),
     skipReason,
     framesPerSecond,
     positionText,

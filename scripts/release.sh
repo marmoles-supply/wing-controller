@@ -18,10 +18,10 @@ if [ -z "$VERSION" ]; then
   exit 2
 fi
 VERSION="${VERSION#v}"
-INSTALL_FLAG=""
+VERIFY_FLAGS=(--artifacts-only)
 for arg in "${@:2}"; do
   case "$arg" in
-    --install) INSTALL_FLAG="--install" ;;
+    --install) VERIFY_FLAGS=(--install) ;;
     *) echo "unknown argument: $arg" >&2; exit 2 ;;
   esac
 done
@@ -44,5 +44,5 @@ echo "=== checksums"
   cat SHA256SUMS.txt
 )
 
-echo "=== verify the release${INSTALL_FLAG:+ and install it}"
-./scripts/verify-install.sh "${VERSION}" ${INSTALL_FLAG}
+echo "=== verify the release (${VERIFY_FLAGS[0]})"
+./scripts/verify-install.sh "${VERSION}" "${VERIFY_FLAGS[@]}"

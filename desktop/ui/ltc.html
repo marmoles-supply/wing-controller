@@ -813,12 +813,10 @@
       }
       box.appendChild(sectionNames);
 
-      // Three answers where a checkbox had two: "once per pass" is armed again when the position goes back, "once in
-      // the show" is not, and "every crossing" fires every time. The rule behind the wording is the shared one
-      // (`CUE.cueRepeat`), which answers exactly what the engine's `repeat_policy` answers.
+      // The repeat policy governs eligible crossings. AES67 re-anchoring preserves spent cues.
       const policy = document.createElement("select");
       policy.className = "dense-repeat";
-      policy.title = "What happens when the show reaches this cue again. \"Once per pass\" is armed again when the position goes back; \"once in the show\" is not, so rehearsing a section cannot repeat it; \"every crossing\" fires every time.";
+      policy.title = "Once per pass can re-arm on rewind with MTC or device LTC. AES67 re-anchoring keeps spent cues spent. Once in the show stays spent when you rehearse a section. Every crossing fires each time playback crosses the cue.";
       for (const [value, text] of [["pass", "once"], ["show", "once/show"], ["every", "every"]]) {
         const option = document.createElement("option");
         option.value = value;

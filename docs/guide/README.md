@@ -18,5 +18,8 @@ validation on your system.
 12. [MIDI and other applications](12-midi-and-other-applications.md)
 13. [Timecode](13-timecode.md)
 
+[Native AES67 LTC validation](aes67-ltc-validation.md) records the source
+candidate's test results, limits and hardware acceptance procedure.
+
 The app also has an integrated Guide window. Repository Markdown lets you read
 and propose improvements without running it.

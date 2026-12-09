@@ -2801,7 +2801,7 @@
          the clock window by hand, the two copies had already drifted, and a third window had none of it. Only this
          window's own frame is styled below: the list container, the armed line, the filter count, the search box, the
          cue label and the last-fired line. */
-      #timecode-cue-armed[hidden] { display: none; }
+      #timecode-cue-armed[hidden], #timecode-aes67 button[hidden] { display: none; }
       /* The search box, its count, and the name an operator gives a cue. */
       .cue-bar input[type="search"] { width: 110px; height: 20px; font-family: var(--win-font); font-size: var(--font-base);
         padding: 1px 4px; }
@@ -9127,9 +9127,8 @@
                          A list that only says what is about to happen never answers "did that fire?". -->
                     <div id="timecode-cue-last" aria-live="polite" hidden
                       title="The last cue the engine announced: the position it fires at, its name when the list has one, and the wall-clock time the announcement arrived. A cue recovered from the engine's ledger when this page opened says so instead of a time it never had."></div>
-                    <!-- Where the engine last armed the list from: a rewind, or a save. -->
                     <div class="cue-status" id="timecode-cue-armed" hidden
-                      title="The position the cue engine last armed the list from. A rewind arms the cues after that position again, and so does saving the list — this is where the show went back to."></div>
+                      title="The position the cue engine last armed from. AES67 re-anchors at the new position and keeps spent cues spent. With MTC or device LTC, rewinding re-arms eligible cues."></div>
                     <!-- The offset, **shown and not editable**. It changes what fires, so a summary that hid it would be
                          incomplete — and a field here would make this page an editor again, which is the whole point of
                          the change. It is set in the LTC window, beside the drive mode, and the line says so. -->
@@ -9138,10 +9137,9 @@
   <div id="timecode-cue-list"></div>
                     <div style="margin-top: 4px; padding-top: 6px; border-top: 1px dashed var(--line-mid); display: flex; flex-direction: column; gap: 6px;">
                       <div style="font-weight: 600; font-size: var(--font-base);">LTC (the audio signal)</div>
-                      <div class="settings-desc" title="LTC is timecode recorded as an audio signal, so it needs an audio path to drive the show: an interface or a virtual audio device. A file can be read and checked — its range, its drop-frame flag, the channel that carries it — but this build does not play one back, so a file never moves the position.">
-                        LTC is timecode as an audio signal. It does not label its frame rate: the signal carries no rate of
-                        its own, so choose the one the source was recorded at wherever it is read. A file is <em>checked</em>, never played:
-                        only the audio input below drives the show.
+                      <div class="settings-desc" title="Verify an LTC file to read its range, drop-frame flag and channel. To follow live LTC, use an audio device or an AES67 stream.">
+                        LTC is timecode as an audio signal. Choose the frame rate of the source.
+                        To follow live LTC, use an audio device or an AES67 stream. A file is <em>checked</em>, never played.
                       </div>
                       <!-- The file-verification group: a file is read and reported, and it has its **own** rate because a
                            file and the live input are two different signals that can run at two different rates. The rate
@@ -9213,6 +9211,39 @@
                       </div>
                     </div>
                   </div>
+                  <details id="timecode-aes67" style="margin: 4px 0;">
+                    <summary style="cursor: pointer; font-weight: 600;">AES67 LTC input</summary>
+                    <div class="settings-desc">Use a unicast sender and its IPv4 multicast stream carrying mono L24 at 48 kHz. Stream settings apply when you press Listen.</div>
+                    <div style="display: flex; gap: 6px; align-items: center; flex-wrap: wrap; font-size: var(--font-base);">
+                      <label>interface <input type="text" id="aes67-interface" required size="12" title="Receiving network interface name or local IPv4 address" /></label>
+                      <label>multicast group <input type="text" id="aes67-group" required size="15" inputmode="decimal" /></label>
+                      <label>RTP port <input type="number" id="aes67-port" required min="1" max="65535" step="1" style="width: 64px;" /></label>
+                      <label>payload type <input type="number" id="aes67-payload" required min="96" max="127" step="1" style="width: 56px;" /></label>
+                      <label>sender IPv4 <input type="text" id="aes67-sender" required size="15" inputmode="decimal" /></label>
+                      <label>LTC format
+                        <select id="aes67-rate">
+                          <option value="24">24</option>
+                          <option value="25">25</option>
+                          <option value="29.97">29.97 (drop-frame)</option>
+                          <option value="30">30 (non-drop)</option>
+                        </select>
+                      </label>
+                    </div>
+                    <label class="settings-desc"><input type="checkbox" id="aes67-recover" />
+                      Resume cues automatically after a short cut on the same timeline
+                    </label>
+                    <label class="settings-desc"><input type="checkbox" id="aes67-restore-on-off" />
+                      <span>Restore ON/OFF mutes and resume after a network cut</span>
+                    </label>
+                    <div style="display: flex; gap: 6px; flex-wrap: wrap;">
+                      <button type="button" id="aes67-listen">Listen for AES67</button>
+                      <button type="button" id="aes67-stop" hidden>Stop AES67</button>
+                      <button type="button" id="aes67-arm" hidden>Arm AES67 cues</button>
+                    </div>
+                    <div class="settings-desc" id="aes67-status" role="status">AES67 receiver closed.</div>
+                    <div class="settings-desc" id="aes67-error" role="alert"></div>
+                    <div class="settings-desc" id="aes67-counts"></div>
+                  </details>
                   <div style="display: flex; gap: 6px; align-items: center; flex-wrap: wrap;">
         <button type="button" id="timecode-open-window"
           title="Opens the timecode clock in its own window: a compact readout you can drag to another screen and pin above everything else. It is a view — closing it never stops the timecode.">
@@ -16076,7 +16107,7 @@
           // cue can be told that the macro it named has changed since. Keys without hashes are still accepted — a cue is
           // then simply not judged, which is the honest answer to "nobody told me".
           macroHashes: macros.map((macro) => CUE.macroHash(macro)),
-        }).catch(() => {
+        }).then(() => enableCueDispatch()).catch(() => {
           /* a window that cannot report its library still runs macros; what is missing is the mark */
         });
       }
@@ -20727,11 +20758,22 @@
        * `health` is null unless a session is really live: that is what makes the frozen grid
        * impossible rather than unlikely, so a session that is not live empties the rows here.
        */
-      async function reconcileStreamState() {
+      async function readCueIpc(command) {
+        for (const delay of [60, 160]) {
+          try {
+            return await invoke(command);
+          } catch {
+            await new Promise((resolve) => setTimeout(resolve, delay));
+          }
+        }
+        return invoke(command);
+      }
+
+      async function reconcileStreamState(retryForCueDispatch = false) {
         if (!hasTauri) return false;
         let snapshot;
         try {
-          snapshot = await invoke("get_stream_state");
+          snapshot = await (retryForCueDispatch ? readCueIpc("get_stream_state") : invoke("get_stream_state"));
         } catch (error) {
           appendLog(`stream_state_unavailable ${String(error)}`);
           return false;
@@ -21149,6 +21191,11 @@
         streamOutput.textContent = `${event.payload.state}: ${event.payload.message}`;
         appendLog(`stream_${event.payload.state}: ${event.payload.message}`);
         syncState();
+        if (streamMode === "live") {
+          // A live status can make cue delivery available after a failed startup snapshot.
+          cueDispatchStreamKnown = true;
+          enableCueDispatch();
+        }
       });
 
       listen("wing-network-route", (event) => {
@@ -21834,22 +21881,23 @@
        * needs a live session — with none, the backend refuses and nothing is sent.
        *
        * It **returns** what it did (`delivered` / `blocked` / `nothing` / `failed`) because a timecode cue has to
-       * answer for itself: the backend keeps the order counted until the window says whether the macro ran, and a
-       * caller that only watched the screen could not tell "nothing to run" from "the send was refused".
+       * answer for itself: the backend reserves a stamped cue before starting its macro and settles its outcome.
+       * The return value also tells a window whether it should leave a cue eligible for another admission attempt.
        *
        * `notice` is how a caller that fired this macro **without the operator pressing it** asks for the per-macro
        * courtesy notice: a timecode cue passes what fired it, and a macro whose toggle is on gets the same card the
        * trigger path shows. It is deliberately not shown for the context menu's own Fire Macro — the operator just
        * pressed it — and the toggle's own words are "when this macro triggers", which is not what that is.
        */
-      async function fireMacroNow(index, notice = null) {
+      async function fireMacroNow(index, notice = null, cueReceipt = null) {
         // The documents promise that Live Safe Mode blocks firing a macro by hand, and the backend's own
         // padlock is never armed (see `LiveSafetyState`): this is the guard that makes the promise true.
-        if (liveLockBlocks("firing a macro by hand")) return "blocked";
+        const blocked = liveLockBlocks(cueReceipt ? "firing a timecode macro" : "firing a macro by hand");
+        if (blocked && !cueReceipt) return "blocked";
         const macro = macroLibrary.macros?.[index];
         if (!macro) return "nothing";
         const steps = (Array.isArray(macro.actionSteps) ? macro.actionSteps : []).filter((step) => step.enabled !== false);
-        if (steps.length === 0) {
+        if (steps.length === 0 && !cueReceipt) {
           await win95Confirm({
             title: "Nothing to fire",
             message: `"${safeMacroName(macro)}" has no enabled steps.`,
@@ -21860,12 +21908,23 @@
         }
         const config = { ...macro, actionSteps: steps };
         const startedAt = performance.now();
+        const args = {
+          wingIp: document.getElementById("wing-ip")?.value || "",
+          ...networkPreferenceArgs(),
+          config,
+          ...(cueReceipt ? { cueReceipt: { ...cueReceipt, blockedByLiveSafeMode: blocked } } : {}),
+        };
         try {
-          const res = await invoke("fire_macro", {
-            wingIp: document.getElementById("wing-ip")?.value || "",
-            ...networkPreferenceArgs(),
-            config,
+          const res = await invoke("fire_macro", args).catch((error) => {
+            if (!cueReceipt) throw error;
+            // A rejected IPC can mean either the command or its reply was lost.
+            // Retrying the same receipt is safe because Rust reserves it before any action.
+            appendLog(`timecode cue receipt ${cueReceipt.seq}: retrying after ${String(error)}`);
+            args.cueReceipt.blockedByLiveSafeMode ||= liveLockBlocks("firing a timecode macro");
+            return invoke("fire_macro", args);
           });
+          if (cueReceipt && res == null) return "already_handled";
+          if (cueReceipt && res?.status === "cue_waiting") return "cue_waiting";
           const elapsed = Math.round(performance.now() - startedAt);
           const status = String(res?.status || "unknown");
           const unconfirmed = Number(res?.verification_mismatch_count) || 0;
@@ -21886,9 +21945,9 @@
           if (status === "completed_unconfirmed") return "unconfirmed";
           return status === "completed" ? "delivered" : "failed";
         } catch (error) {
-          // The interesting refusal: no live session, so nothing was sent. Say exactly that.
           oscOutput.textContent = String(error);
           appendLog(`fire_macro_error name=${safeMacroName(macro)} error=${String(error)}`);
+          if (cueReceipt) return "dispatch_pending";
           await win95Confirm({
             title: "The macro was not fired",
             message: String(error),
@@ -26015,9 +26074,8 @@
       /// These used to be registered inside `initInterAppSettings`, after `await invoke("get_inter_app_settings")`:
       /// a timecode cue that fired while that await was in flight reached a window with no listener, and the order
       /// was simply gone. Registering synchronously is the cheap half of the fix; the other half is that the backend
-      /// no longer treats the hand-over as delivery — it keeps every fired cue until this window answers for it
-      /// (`handleTimecodeCue` → `confirm_timecode_cues`), and `drainUnconfirmedTimecodeCues` picks up whatever
-      /// fired before we got here.
+      /// keeps each cue until it is settled. This window hands the stamped receipts to `fire_macro`
+      /// and acknowledges notices. `drainUnconfirmedTimecodeCues` picks up the remaining receipts.
       function installInterAppListeners() {
         if (!hasTauri) return;
         try {
@@ -26027,9 +26085,7 @@
           // is identical — and the courtesy notice has to say which one carried the order.
           listen("inter-app-midi-trigger", (event) => handleInterAppTrigger(event, "MIDI"));
           listen("inter-app-osc-trigger", (event) => handleInterAppTrigger(event, "OSC"));
-          listen("timecode-cue", (event) => {
-            handleTimecodeCue(event).catch((error) => appendLog(`timecode cue handler failed: ${String(error)}`));
-          });
+          listen("timecode-cue", wakeCueDispatch);
         } catch (error) {
           appendLog(`inter-app trigger listener failed: ${String(error)}`);
         }
@@ -26055,12 +26111,6 @@
         if (learn) learn.addEventListener("click", learnInterAppTrigger);
         const oscLearn = document.getElementById("inter-app-osc-trigger-learn");
         if (oscLearn) oscLearn.addEventListener("click", learnInterAppOscTrigger);
-        // The cues that fired before this window was listening are still in the backend's ledger. They are collected
-        // **only when the feature is on**: with the switch off nothing fires, so nothing here should beat at all.
-        if (interAppSettings?.enabled) {
-          drainUnconfirmedTimecodeCues().catch((error) =>
-            appendLog(`the pending timecode cues could not be read: ${String(error)}`));
-        }
         if (box) {
           box.addEventListener("change", async () => {
             const saved = await saveInterAppSettings({ ...interAppSettings, enabled: box.checked });
@@ -26382,6 +26432,7 @@
           const blocked = Number(snapshot?.cues_blocked || 0);
           const noMacro = Number(snapshot?.cues_nothing || 0);
           const failed = Number(snapshot?.cues_failed || 0);
+          const unknown = Number(snapshot?.cues_execution_unknown || 0);
           const live = Boolean(snapshot) && snapshot.state !== "nothing";
           // A counted cue is never hidden by a state that says "nothing": the line exists so that a lost order is not
           // consumed in silence, so anything counted keeps it on even if the state disagrees.
@@ -26397,10 +26448,10 @@
               ? ` · blocked: ${blocked} · no macro: ${noMacro} · failed: ${failed} · cancelled: ${cancelled} · dropped: ${dropped} · writes unconfirmed: ${writes}`
               : "";
             delivery.textContent =
-              `Cues fired: ${fired} · executed: ${confirmed} · awaiting outcome: ${unconfirmed} · retried: ${retried} · lost: ${lost}${reasons}${snapshot?.as_run_error ? ` · Recording failed: ${snapshot.as_run_error} (retrying)` : ""}`;
+              `Cues fired: ${fired} · executed: ${confirmed} · awaiting outcome: ${unconfirmed} · retried: ${retried} · lost: ${lost}${reasons}${unknown > 0 ? ` · execution unknown: ${unknown}` : ""}${snapshot?.as_run_error ? ` · Recording failed: ${snapshot.as_run_error} (retrying)` : ""}`;
           }
           // The colour is the second signal, and it is on the numbers that mean "a macro may not have run".
-          delivery.classList.toggle("is-cue-trouble", unconfirmed > 0 || lost > 0);
+          delivery.classList.toggle("is-cue-trouble", unconfirmed > 0 || lost > 0 || unknown > 0);
         }
       }
 
@@ -27487,17 +27538,48 @@
       const cueOrdersInFlight = new Map();
       const cueOrdersAnswered = new Map();
       const CUE_ANSWERED_MEMORY = 4096;
+      let cueDispatchLibraryReady = false;
+      let cueDispatchStreamKnown = false;
+      let cueDrainRequested = false;
+      let cueDrainWork = null;
+      const announcedCues = new Set();
+
+      function wakeCueDispatch(message) {
+        const seq = message?.payload?.seq;
+        if (Number.isSafeInteger(seq) && seq > 0) {
+          announcedCues.add(seq);
+          if (announcedCues.size > CUE_ANSWERED_MEMORY) {
+            announcedCues.delete(announcedCues.values().next().value);
+          }
+        }
+        return enableCueDispatch();
+      }
+
+      function enableCueDispatch() {
+        if (!hasTauri || !cueDispatchLibraryReady || !cueDispatchStreamKnown) return Promise.resolve();
+        cueDrainRequested = true;
+        if (!cueDrainWork) {
+          cueDrainWork = drainUnconfirmedTimecodeCues().catch((error) =>
+            appendLog(`the pending timecode cues could not be read: ${String(error)}`))
+            .finally(() => {
+              cueDrainWork = null;
+              if (cueDrainRequested) enableCueDispatch();
+            });
+        }
+        return cueDrainWork;
+      }
 
       /// Tell the backend what this window did with one order.
       ///
       /// A confirmation that fails leaves the order counted as unconfirmed, which is the safe direction: it is
       /// visible, and the next drain offers it again — where the maps above keep the retry from firing twice.
-      async function confirmTimecodeCue(seq, outcome) {
-        if (!hasTauri || !Number.isFinite(seq)) return;
+      async function confirmTimecodeCue(seq, outcome, verifyMissingMacro = false) {
+        if (!hasTauri || !Number.isFinite(seq)) return 0;
         try {
-          await invoke("confirm_timecode_cues", { confirmations: [{ seq, outcome }] });
+          return await invoke("confirm_timecode_cues", { confirmations: [{ seq, outcome }], verifyMissingMacro });
         } catch (error) {
           appendLog(`timecode cue receipt ${seq} could not be confirmed: ${String(error)}`);
+          return 0;
         }
       }
 
@@ -27528,75 +27610,99 @@
           // Resolving through the one home is what stops a reorder making this fire a neighbour.
           const macroIndex = macroIndexForReference(cueEvent);
           if (macroIndex < 0) {
-            appendLog(
-              cueEvent.macro_id
-                ? `timecode cue ${cueEvent.id} at ${cueEvent.at} names a macro the library does not have — nothing was fired`
-                : `timecode cue ${cueEvent.id} at ${cueEvent.at} has no macro chosen — nothing was fired`,
-            );
+            const bound = Boolean(cueEvent.macro_id) || Number.isInteger(cueEvent.macro_index);
+            appendLog(bound
+              ? `timecode cue ${cueEvent.id} at ${cueEvent.at} waits for a macro missing from this library`
+              : `timecode cue ${cueEvent.id} at ${cueEvent.at} has no macro chosen — nothing was fired`);
+            if (bound) {
+              const settled = await confirmTimecodeCue(seq, "nothing", true);
+              return settled ? "already_handled" : "dispatch_pending";
+            }
             outcome = "nothing";
           } else {
             appendLog(`timecode cue ${cueEvent.id} at ${cueEvent.at}`);
             // The cue is a trigger the operator did not press, so the macro's own courtesy-notice setting is read on
             // this path too, and the notice says a cue fired it and at which position.
-            outcome = await fireMacroNow(macroIndex, { lastEvent: "timecode_cue", cueAt: cueEvent.at }) || "delivered";
+            return fireMacroNow(macroIndex, { lastEvent: "timecode_cue", cueAt: cueEvent.at }, { seq, macroIndex });
           }
         }
-        await confirmTimecodeCue(seq, outcome);
+        if (outcome !== "dispatch_pending") await confirmTimecodeCue(seq, outcome);
         return outcome;
       }
 
       /// A cue event from the backend: fire the macro, or say why nothing fired, and answer for it.
       ///
-      /// The three kinds are told apart because an operator reading the log needs to know whether a scene was
-      /// skipped, re-armed, or simply had no macro chosen. The answer at the end is what makes the order confirmed
-      /// rather than fire-and-forget: the backend keeps it counted until this returns.
+      /// The three kinds distinguish skipped, re-armed and fired. Fired cues with a macro are
+      /// settled by the backend after dispatch. The window acknowledges notices and unbound cues.
       function handleTimecodeCue(event) {
         const payload = event?.payload || event || {};
-        // The current backend hands over `{ seq, event }`; an older shape (a bare event) is still handled, and then
-        // there is simply no receipt to answer for.
+        // A fired cue without a receipt cannot reserve an execution in the backend.
         const delivery = payload && payload.event ? payload : null;
         const cueEvent = delivery?.event || payload;
         const seq = Number(delivery?.seq);
+        if (cueEvent.kind === "fired"
+          && (!cueDispatchLibraryReady || !cueDispatchStreamKnown || !Number.isSafeInteger(seq) || seq <= 0)) {
+          return Promise.resolve();
+        }
         if (Number.isFinite(seq)) {
           const inFlight = cueOrdersInFlight.get(seq);
           if (inFlight) return inFlight;
           if (cueOrdersAnswered.has(seq)) {
             // We have dealt with this one already and the backend has not recorded the answer yet (a confirmation
             // that did not arrive, or an announcement already on its way). Answer again; do not run the macro twice.
-            return confirmTimecodeCue(seq, cueOrdersAnswered.get(seq));
+            const outcome = cueOrdersAnswered.get(seq);
+            return cueEvent.kind === "fired" && outcome !== "nothing"
+              ? Promise.resolve(outcome)
+              : confirmTimecodeCue(seq, outcome);
           }
         }
         const work = deliverTimecodeCue(cueEvent, Number.isFinite(seq) ? seq : null);
         if (Number.isFinite(seq)) {
           const settle = (outcome) => {
             cueOrdersInFlight.delete(seq);
+            if (outcome === "dispatch_pending" || outcome === "cue_waiting") return;
             cueOrdersAnswered.set(seq, outcome);
             while (cueOrdersAnswered.size > CUE_ANSWERED_MEMORY) {
               cueOrdersAnswered.delete(cueOrdersAnswered.keys().next().value);
             }
           };
           cueOrdersInFlight.set(seq, work);
-          work.then(settle, () => settle("failed"));
+          work.then(settle, () => settle("dispatch_pending"));
         }
         return work;
       }
 
-      /// Pick up the orders that fired before this window was listening, and answer for each.
-      ///
-      /// `timecode_pending_cues` **reads without removing**, so a window that reads too early — or reads and then
-      /// fails — cannot lose an order by having read it. This is how a window that booted late, or reloaded, catches
-      /// up instead of losing the cues that ran while it was away.
+      /// Every wake drains the authoritative ledger. Live events cannot overtake the startup snapshot.
+      /// Only the backend owns the completion ticket, so a second window can safely find the head busy.
       async function drainUnconfirmedTimecodeCues() {
-        if (!hasTauri) return;
-        const pending = await invoke("timecode_pending_cues");
-        if (!Array.isArray(pending) || pending.length === 0) return;
-        appendLog(`timecode: ${pending.length} cue order(s) fired while this window was not listening; handling them now`);
-        for (const delivery of pending) {
-          // The ledger carries the receipt and the event, not when the event happened, so these are marked as
-          // recovered: the "what just happened" line says so instead of borrowing the moment they were read.
-          const marked = delivery?.event ? { ...delivery, event: { ...delivery.event, recovered: true } } : delivery;
-          await handleTimecodeCue(marked);
-        }
+        let failedAttempts = 0;
+        do {
+          cueDrainRequested = false;
+          const pending = await readCueIpc("timecode_pending_cues");
+          if (!Array.isArray(pending)) throw new Error("The timecode cue ledger did not return a list.");
+          // The event consumer rings once after recording a batch. Reading a later
+          // member before its own notification arrives does not make it startup history.
+          const firstAnnounced = Math.min(...announcedCues);
+          for (const delivery of pending.sort((a, b) => a.seq - b.seq)) {
+            const marked = {
+              ...delivery, event: { ...delivery.event, recovered: delivery.seq < firstAnnounced && !announcedCues.has(delivery.seq) },
+            };
+            const outcome = await handleTimecodeCue(marked);
+            if (outcome === "cue_waiting" || outcome === "dispatch_pending") {
+              // Wait for the backend's head. Refresh the ledger each time so expired or cancelled
+              // receipts disappear and a reload can observe the previous window's completion.
+              if (outcome === "dispatch_pending" && ++failedAttempts >= 22) {
+                appendLog(`timecode: dispatch paused at cue receipt ${delivery.seq}; its outcome is pending`);
+                return;
+              }
+              cueDrainRequested = true;
+              await new Promise((resolve) => setTimeout(resolve, outcome === "cue_waiting" ? 25 : 100));
+              break;
+            }
+            failedAttempts = 0;
+            announcedCues.delete(delivery.seq);
+          }
+        } while (cueDrainRequested);
       }
 
       async function openTimecodeClock() {
@@ -27628,10 +27734,82 @@
         }
       }
 
+      const aes67Input = { status: {}, busy: false, polling: false, revision: 0 };
+      const aes67Control = (name) => document.getElementById("aes67-" + name);
+      const aes67Fields = ["interface", "group", "port", "payload", "sender", "rate"];
+
+      function renderAes67Input(status) {
+        aes67Input.status = status;
+        const active = status.open || status.reconnecting || Boolean(status.reason);
+        aes67Control("listen").hidden = active;
+        aes67Control("stop").hidden = !active;
+        aes67Control("recover").disabled = active;
+        aes67Control("restore-on-off").disabled = active;
+        aes67Control("arm").hidden = !status.locked && !status.recovering;
+        aes67Control("arm").textContent = status.recovering ? "Cancel automatic recovery"
+          : status.armed ? "Disarm AES67 cues" : "Arm AES67 cues";
+        const line = status.armed ? `AES67 cues armed · ${status.position}`
+          : status.restoring ? "AES67 cues paused. Checking WING and restoring ON/OFF mutes."
+          : status.recovering ? `AES67 cues paused. Waiting for the same timeline. ${status.reason || ""}`.trim()
+          : status.locked ? `LTC locked · ${status.position}. ${status.reason || "Arm AES67 cues to follow it."}`
+          : status.reason || (status.receiving ? "Receiving RTP. Waiting for continuous LTC in the selected format."
+          : status.open ? "Waiting for RTP. Check the stream, interface and macOS Local Network permission."
+          : "AES67 receiver closed.");
+        if (aes67Control("status").textContent !== line) aes67Control("status").textContent = line;
+        aes67Control("counts").textContent = active
+          ? `${status.packets} packets · ${status.lost_packets} missing · ${status.discarded_packets} discarded` +
+            (status.last_recovery_ms == null ? "" : ` · last recovery ${status.last_recovery_ms} ms`)
+          : "";
+      }
+
+      async function pollAes67Input() {
+        if (!hasTauri || !document.getElementById("timecode-aes67")?.open || aes67Input.busy || aes67Input.polling) return;
+        const revision = aes67Input.revision;
+        aes67Input.polling = true;
+        try {
+          const status = await invoke("aes67_ltc_status");
+          if (revision === aes67Input.revision) renderAes67Input(status || {});
+        } catch (error) {
+          if (revision === aes67Input.revision) aes67Control("error").textContent = String(error);
+        } finally {
+          aes67Input.polling = false;
+        }
+      }
+
+      async function changeAes67Input(command, args) {
+        if (!hasTauri || aes67Input.busy) return;
+        aes67Input.busy = true;
+        aes67Input.revision += 1;
+        aes67Control("error").textContent = "";
+        try {
+          const status = await invoke(command, args);
+          renderAes67Input(status || {});
+        } catch (error) {
+          aes67Control("error").textContent = String(error);
+        } finally {
+          aes67Input.busy = false;
+        }
+      }
+
+      function listenForAes67() {
+        if (aes67Fields.some((name) => !aes67Control(name).reportValidity())) return;
+        const value = (name) => aes67Control(name).value.trim();
+        return changeAes67Input("open_aes67_ltc", {
+          descriptor: {
+            interface: value("interface"), group: value("group"), port: Number(value("port")),
+            payload_type: Number(value("payload")), sender: value("sender"),
+            auto_recover: aes67Control("recover").checked,
+            restore_on_off: aes67Control("restore-on-off").checked,
+          },
+          rate: value("rate"),
+        });
+      }
+
       async function pollTimecodeState() {
         if (!hasTauri) return;
         try {
           renderTimecode(await invoke("timecode_state"));
+          void pollAes67Input();
         } catch (error) {
           const state = document.getElementById("timecode-state");
           if (state) state.textContent = `The timecode could not be read: ${String(error)}`;
@@ -27736,6 +27914,14 @@
         // called from where the operator is looking at the list he wants to change.
         document.getElementById("timecode-cue-edit-list")?.addEventListener("click", openLtcWindow);
         document.getElementById("timecode-ltc-verify")?.addEventListener("click", verifyLtcFile);
+        document.getElementById("timecode-aes67")?.addEventListener("toggle", pollAes67Input);
+        aes67Control("listen")?.addEventListener("click", listenForAes67);
+        aes67Control("stop")?.addEventListener("click", () => changeAes67Input("close_aes67_ltc"));
+        aes67Control("arm")?.addEventListener("click", () => {
+          const status = aes67Input.status;
+          const armed = !status.armed && !status.recovering;
+          return changeAes67Input("arm_aes67_ltc", armed ? { armed, socketEpoch: status.socket_epoch } : { armed });
+        });
         document.getElementById("timecode-input-refresh")?.addEventListener("click", refreshTimecodeInputs);
         document.getElementById("timecode-input-toggle")?.addEventListener("click", toggleLtcInput);
         // The rate governs the live input, so a change of it is applied to the live input — see
@@ -32291,9 +32477,11 @@
           appendLog(`catalog_fallback ${String(error)}`);
         }
         try {
-          macroLibrary = await invoke("load_macro_library");
+          macroLibrary = await readCueIpc("load_macro_library");
           renderMacroLibrary();
           reportMacroLibraryLength();
+          cueDispatchLibraryReady = true;
+          enableCueDispatch();
         } catch (error) {
           macroLibrary = { schemaVersion: 1, selectedIndex: 0, macros: [] };
           renderMacroLibrary();
@@ -32327,7 +32515,12 @@
       // about a stream it never saw start (master plan 2026-09-22 §5.2 item 17). It is not awaited:
       // the window is usable while the answer travels, and a window without a backend (a plain
       // browser tab) simply gets `false` back.
-      reconcileStreamState();
+      void reconcileStreamState(true).then((known) => {
+        if (known && !cueDispatchStreamKnown) {
+          cueDispatchStreamKnown = true;
+          enableCueDispatch();
+        }
+      }).catch((error) => appendLog(`stream_state_unavailable ${String(error)}`));
       // The grouped pickers over the parameter selects and the send destination fields. Created
       // before the first populate, so the first catalogue fill already refreshes them.
       initParameterPickers();

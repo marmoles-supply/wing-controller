@@ -11,6 +11,25 @@ ships.
 
 ## [Unreleased]
 
+## [Desktop 0.3.3] - 2026-12-09
+
+- Follow LTC from a selected mono 48 kHz L24 AES67 stream on macOS. Listening
+  previews timecode and reserves the clock until stopped. Arming is explicit.
+- Optionally resume AES67 cues after a short interruption on the same timeline.
+  Recovery preserves spent cues and begins at a fresh position, leaving cues in
+  the gap untouched. Changing the cue context during the gap requires a new
+  arm. Sequential drive requires a fresh Go after a break.
+  End-to-end recovery and OSC timing after a cable cut remain open hardware checks.
+- Reopen the selected AES67 socket after a transient network error. Stop cancels
+  retries. Previously locked LTC can reacquire from fresh bit timing. A stale
+  Arm cannot cross a loss of lock, a control-carrier interruption or Disarm.
+- Offer separate opt-in recovery of verified absolute ON/OFF mute states before
+  opening the cue gate. Keep normal socket reopen and initial Arming explicit.
+- Reserve automatic cue receipts in the native dispatcher and execute the saved
+  macro definition. Retry transient startup and cue ledger reads in the window.
+- Make packaging verification independent of the installed app unless the
+  operator explicitly requests installation.
+
 ## [Desktop 0.3.2] - 2026-11-18
 
 - Add configurable meter IF timing, shared detectors and decision windows for

@@ -7,12 +7,15 @@ Many hardware, integration and failure-condition paths still need community test
 - Desktop targets Apple Silicon macOS. No Intel, Windows or Linux installer is
   provided. Initial checks use macOS 26.6.2; a wider runtime range is unverified.
   Mobile development is parked.
-- [Version 0.3.0](https://github.com/marmoles-supply/wing-controller/releases/tag/v0.3.0)
-  is the current published installer. Later documentation or source changes do not
-  alter that binary; compare release notes and tags before assuming a fix is included.
+- The published installers are listed under [Releases](https://github.com/marmoles-supply/wing-controller/releases).
+  Check the release notes for changes present in a specific binary.
 - Hardware acceptance remains open for arbitrary WING model/firmware combinations,
   physical LTC audio, an independent MTC receiver and multi-hour show endurance.
   Synthetic tests do not replace these measurements.
+- The development source's AES67 LTC receiver accepts one configured multicast
+  stream. Short-cut recovery passed offline replay. Signed-application reception,
+  physical reconnection and cue-to-OSC timing are still open.
+  [AES67 LTC validation](guide/aes67-ltc-validation.md).
 - Native permission prompts, file/colour panels and device recovery need
   installed-app validation. Browser fixtures do not establish those interactions.
 - Persistence compensation does not guarantee crash/power-loss atomicity.

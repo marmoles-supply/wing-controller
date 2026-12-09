@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "sourceRevision": "ba98ac10c4d2f3e48399b4f2d7fad06cb5e2cff3",
+  "sourceRevision": "c0ef8a3bee2869c6f331ec1402d7de3808d36ba9",
   "notes": [
     {
       "version": "0.1.2",
@@ -657,6 +657,14 @@
       "sha256": "16331fd80f14a51a3f2cbe59bff12a592278e63326e12a43a14583bdb05487b8",
       "status": "version-json-history",
       "recordedAt": "66fa78c53af28e5c781e79a48c469467329e9e14"
+    },
+    {
+      "version": "0.3.3",
+      "build": "20261209.1",
+      "buildDate": "2026-12-09",
+      "sha256": "cff8fa53dfd6a6ed279744a0f3db2a48bcf000bfbd689c44847de7bb7843a5af",
+      "status": "version-json-history",
+      "recordedAt": "c0ef8a3bee2869c6f331ec1402d7de3808d36ba9"
     },
     {
       "version": "1.2.1",

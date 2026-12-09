@@ -88,11 +88,13 @@ const settle = (ms = 300) => new Promise((resolve) => setTimeout(resolve, ms));
 // registers, so the suite can deliver the backend's `timecode-cue` announcement through the page's own listener.
 const STUB = `
 window.__INVOKES = [];
+window.__PENDING_CUES = [];
 window.__LISTENERS = {};
 // What the page has actually asked the backend for. The inter-app section needs both the settings and the macro
 // library loaded before it delivers a trigger, and boot resolves them after several awaits, so it waits on these
 // flags rather than on a guessed delay.
 window.__STUB_READY = { interApp: false, library: false };
+window.__CUE_IPC_FAILURES = { load_macro_library: 1, get_stream_state: 1, timecode_pending_cues: 1 };
 (() => {
   const at = (seconds, frames = 0) => ({ hours: 1, minutes: 0, seconds, frames, rate: "fps25", drop_frame: false });
   let cues = {
@@ -127,6 +129,10 @@ window.__STUB_READY = { interApp: false, library: false };
     core: {
       invoke: async (cmd, args) => {
         window.__INVOKES.push({ cmd, args });
+        if (window.__CUE_IPC_FAILURES[cmd] > 0) {
+          window.__CUE_IPC_FAILURES[cmd] -= 1;
+          throw new Error("Transient fixture IPC failure");
+        }
         // The library report happens once, at boot, and the suite clears __INVOKES several times on the way to the
         // assertions that need it — so the reports are kept in their own record that nothing clears.
         if (cmd === "set_timecode_macro_library") (window.__LIBRARY_REPORTS ||= []).push(args);
@@ -158,11 +164,14 @@ window.__STUB_READY = { interApp: false, library: false };
             window.__STUB_READY.library = true;
             return library;
           case "fire_macro":
+            if (args?.cueReceipt) {
+              window.__PENDING_CUES = window.__PENDING_CUES.filter((delivery) => delivery.seq !== args.cueReceipt.seq);
+            }
             return { status: "completed", steps: [{ status: "completed" }], verification_mismatch_count: 0 };
           case "confirm_timecode_cues":
             return 1;
           case "timecode_pending_cues":
-            return [];
+            return [...window.__PENDING_CUES];
           case "timecode_state":
             return { state: "running", position: "01:00:12:15", rate: "25", drop_frame: false, source: "LTC",
               pieces: 8, positions: 1, cues: cues.cues.length, next_cue: null, next_cue_seconds: null };
@@ -239,8 +248,11 @@ const cardText = () => evaluate(`Array.from(document.getElementById('courtesy-no
 const deliverCue = (seq, id, seconds, macroIndex) => evaluate(`(async () => {
   const handlers = window.__LISTENERS['timecode-cue'] || [];
   if (!handlers.length) return 'no listener registered';
-  await handlers[0]({ payload: { seq: ${seq}, event: { kind: 'fired', id: ${JSON.stringify(id)},
-    at: ${JSON.stringify(`01:00:${String(seconds).padStart(2, "0")}:00`)}, macro_index: ${macroIndex}, count: 1 } } });
+  const delivery = { seq: ${seq}, event: { kind: 'fired', id: ${JSON.stringify(id)},
+    at: ${JSON.stringify(`01:00:${String(seconds).padStart(2, "0")}:00`)}, macro_index: ${macroIndex}, count: 1 } };
+  window.__PENDING_CUES.push(delivery);
+  if (${seq} === 1) window.__CUE_IPC_FAILURES.timecode_pending_cues = 1;
+  await handlers[0]({ payload: delivery });
   return 'delivered';
 })()`);
 /// Deliver one trigger announcement through the page's own listener for that transport. The event name is both the
@@ -410,7 +422,9 @@ await evaluate(`window.__INVOKES.length = 0`);
 const delivered = await evaluate(`(async () => {
   const handlers = window.__LISTENERS['timecode-cue'] || [];
   if (!handlers.length) return 'no listener registered';
-  await handlers[0]({ payload: { seq: 77, event: { kind: 'fired', id: 'cue-1', at: '01:00:10:00', macro_id: 'mk-2', macro_index: 0 } } });
+  const delivery = { seq: 77, event: { kind: 'fired', id: 'cue-1', at: '01:00:10:00', macro_id: 'mk-2', macro_index: 0 } };
+  window.__PENDING_CUES.push(delivery);
+  await handlers[0]({ payload: delivery });
   return 'delivered';
 })()`);
 assert.equal(delivered, 'delivered', 'the page must have the cue listener registered');
